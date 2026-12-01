@@ -4,7 +4,12 @@ On-demand reference for deploying the Worker. Linked from `AGENTS.md`. README.md
 
 ## First-Time Setup
 
-1. **Login to Cloudflare**:
+1. **Install dependencies and log in to Cloudflare.** `npm run deploy` runs a `predeploy` check with `tsx`, and wrangler comes from the repo's pinned toolchain, so install first:
+   ```bash
+   npm ci
+   ```
+
+   Then log in:
    ```bash
    npx wrangler login
    ```
