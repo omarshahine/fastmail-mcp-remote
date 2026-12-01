@@ -34,7 +34,10 @@ On-demand reference for deploying the Worker. Linked from `AGENTS.md`. README.md
    npx wrangler secret put ACCESS_CLIENT_SECRET
    npx wrangler secret put FASTMAIL_API_TOKEN
    npx wrangler secret put WORKER_URL
+   npx wrangler secret put ACTION_SIGNING_KEY
    ```
+
+   `ACTION_SIGNING_KEY` is required. Generate a 64-character hex value with `openssl rand -hex 32` and paste it at the prompt (never commit or log it). Every authenticated `/mcp` request uses it to sign MCP `requestState`, and the SDK throws for a missing or short key, so `/mcp` fails without it. Email action URLs (`generate_email_action_urls`, `/api/action/*`) also require exactly 64 hex characters.
 
    Add plaintext vars in `wrangler.jsonc` (gitignored):
    ```jsonc
