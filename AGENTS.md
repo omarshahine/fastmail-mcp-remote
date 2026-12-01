@@ -79,7 +79,7 @@ npm run deploy               # Deploy (needs the gitignored wrangler.jsonc)
 
 - First-time setup, user access control (`ALLOWED_USERS`), the secrets and vars reference, the custom domain and client connection: [docs/deployment.md](docs/deployment.md). README.md has the full user-facing walkthrough.
 - **Never deploy with `"vars": {}` or without the `vars` section in `wrangler.jsonc`.** It wipes all dashboard-set plaintext vars.
-- If `wrangler deploy` fails with `Authentication error [code: 10000]`, a `CLOUDFLARE_API_TOKEN` in the environment lacks Workers scope. Run `env -u CLOUDFLARE_API_TOKEN npx wrangler deploy` to fall back to the `wrangler login` OAuth session.
+- If `wrangler deploy` fails with `Authentication error [code: 10000]`, a `CLOUDFLARE_API_TOKEN` in the environment lacks Workers scope. Run `env -u CLOUDFLARE_API_TOKEN npm run deploy` to fall back to the `wrangler login` OAuth session (this keeps the `predeploy` config check).
 - OAuth flow, KV keys, Code Mode (`/mcp/code`) and the missing JMAP Sieve API: [docs/internals.md](docs/internals.md). CLI usage: [docs/cli.md](docs/cli.md) and `cli/skill.md`.
 
 ## OpenClaw Plugin (npm: fastmail-cli)
