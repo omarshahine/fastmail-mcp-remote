@@ -2,8 +2,11 @@
 
 The CLI (`cli/`) is a token-efficient alternative to MCP tools. It calls the same remote Worker but formats responses as compact text. Linked from `AGENTS.md`.
 
+`cli/bin.sh` runs the package-local `tsx`, so install the root dependencies first (it exits with "package-local tsx runtime is not installed" otherwise):
+
 ```bash
 # Setup
+npm ci                                  # from the repository root, once
 alias fastmail="/path/to/fastmail-mcp-remote/cli/bin.sh"
 fastmail auth --url https://your-worker.example.com --team yourteam
 fastmail auth --headless --url https://your-worker.example.com  # SSH / no-browser
