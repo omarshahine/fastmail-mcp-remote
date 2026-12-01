@@ -1,6 +1,25 @@
 # Clawpatch in this repo
 
-[Clawpatch](https://clawpatch.ai) state lives in `.clawpatch/` (gitignored, never commit). The cross-repo workflow (init, map, review, report, fix) is in the shipyard-clawpatch skill and `clawpatch --help`.
+[Clawpatch](https://clawpatch.ai) is an automated, feature-driven code review tool that wraps Codex CLI. State lives in `.clawpatch/` (gitignored, never commit). Omar's cross-repo workflow is the `shipyard-clawpatch` skill; this quick start works without it.
+
+## Quick start
+
+```bash
+npm install -g clawpatch     # once per machine
+clawpatch doctor             # verifies Node 22+, Git, Codex CLI
+clawpatch init               # first time only: creates .clawpatch/ + config.json
+clawpatch map                # heuristic feature discovery
+tools/clawpatch/sync-features.sh       # add the curated features (see below)
+clawpatch review --limit 50 --jobs 5   # review all pending features
+clawpatch report --output .clawpatch/reports/summary.md
+clawpatch show --finding <id>          # inspect a single finding
+clawpatch fix --finding <id>           # land a fix (requires clean worktree)
+clawpatch revalidate --finding <id>    # re-verify a fix
+clawpatch status             # quick state summary
+clawpatch next               # surface the next actionable finding
+```
+
+After `init`, set the repo config in `.clawpatch/config.json`: `commands.typecheck: "npm run type-check"`, `commands.test: "npm run test"`, `git.requireCleanWorktreeForFix: true`, `review.minConfidenceToFix: "medium"`.
 
 ## Why `features/` exists
 

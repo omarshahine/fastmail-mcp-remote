@@ -202,7 +202,7 @@ Fastmail does not expose `urn:ietf:params:jmap:sieve`, so mail rules cannot be m
 
 ## Clawpatch
 
-State lives in `.clawpatch/` (gitignored, never commit). Workflow: the shipyard-clawpatch skill. Repo specifics:
+State lives in `.clawpatch/` (gitignored, never commit). Quick start from a fresh checkout: [tools/clawpatch/README.md](tools/clawpatch/README.md); cross-repo workflow: the shipyard-clawpatch skill. Repo specifics:
 - Run `tools/clawpatch/sync-features.sh` before a review. `clawpatch map` misses routes, tools, library modules, CLI subcommands and `openclaw-plugin/`, so curated features live in `tools/clawpatch/features/`.
 - `.clawpatch/config.json`: `commands.typecheck: "npm run type-check"`, `commands.test: "npm run test"`, `git.requireCleanWorktreeForFix: true`, `review.minConfidenceToFix: "medium"`.
 - Feature schema, stable IDs, high-signal areas and report filters: [tools/clawpatch/README.md](tools/clawpatch/README.md).

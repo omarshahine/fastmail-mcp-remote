@@ -4,7 +4,7 @@ On-demand reference for the OAuth flow, KV layout, Code Mode and Fastmail API li
 
 ## OAuth Flow
 
-1. Client requests `/mcp/authorize` with `client_id`, `redirect_uri`, optional PKCE
+1. Client requests `/mcp/authorize` with `client_id`, `redirect_uri` and a PKCE `code_challenge` with `code_challenge_method=S256`. S256 PKCE is required for every non-OOB redirect URI (the server returns HTTP 400 without it, and rejects `plain`); only explicit OOB flows (`urn:ietf:wg:oauth:2.0:oob` or `oob:`) may omit it
 2. Server redirects to Cloudflare Access login (GitHub or OTP)
 3. User authenticates, Access redirects to `/mcp/callback` with code
 4. Server exchanges code for ID token, validates user email against allowlist
@@ -29,8 +29,8 @@ The `/mcp/code` endpoint uses Cloudflare's [Code Mode SDK](https://developers.cl
 
 ### How it works
 
-1. The LLM calls `search` to discover relevant Fastmail operations and their schemas
-2. The LLM calls `execute` with JavaScript such as: `async () => await codemode.request({ method: "POST", path: "/email/search", body: { query: "invoice" } })`
+1. The LLM calls `search` to discover relevant Fastmail operations and their schemas. Each MCP tool is an operation at `POST /tools/<tool_name>` (`buildSpecFromMcp()` in `src/openapi-adapter.ts`), with the tool's input as the JSON body
+2. The LLM calls `execute` with JavaScript such as: `async () => await codemode.request({ method: "POST", path: "/tools/search_emails", body: { query: "invoice" } })`
 3. Code runs in an isolated V8 sandbox (Dynamic Worker) with no network access
 4. `codemode.request(...)` calls route back to the host, which executes the real JMAP operations
 5. Only the final result enters the context window

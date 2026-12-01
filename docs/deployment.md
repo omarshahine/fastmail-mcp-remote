@@ -9,20 +9,25 @@ On-demand reference for deploying the Worker. Linked from `AGENTS.md`. README.md
    npx wrangler login
    ```
 
-2. **Create KV namespace** (if not exists):
+2. **Create the Worker config.** `wrangler.jsonc` is gitignored, so a fresh checkout has none. Copy the tracked template and fill in your account ID, custom domain and bindings:
+   ```bash
+   cp wrangler.jsonc.example wrangler.jsonc
+   ```
+
+3. **Create KV namespace** (if not exists):
    ```bash
    npx wrangler kv namespace create "OAUTH_KV"
    # Update wrangler.jsonc with the returned ID
    ```
 
-3. **Configure Cloudflare Access Application**:
+4. **Configure Cloudflare Access Application**:
    - Go to Zero Trust Dashboard → Access → Applications
    - Create or edit your Access application
    - Add redirect URL: `https://<your-worker-domain>/mcp/callback`
 
-4. **Get Fastmail API Token** at https://www.fastmail.com/settings/security/tokens
+5. **Get Fastmail API Token** at https://www.fastmail.com/settings/security/tokens
 
-5. **Set production secrets and vars**:
+6. **Set production secrets and vars**:
    ```bash
    # Secrets (encrypted)
    npx wrangler secret put ACCESS_CLIENT_ID
@@ -41,7 +46,7 @@ On-demand reference for deploying the Worker. Linked from `AGENTS.md`. README.md
 
    > **Warning**: Deploying without the `vars` section wipes all dashboard-set plaintext vars.
 
-6. **Deploy**:
+7. **Deploy**:
    ```bash
    npm run deploy
    ```
