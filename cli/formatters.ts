@@ -6,6 +6,8 @@
  * and LLM token efficiency.
  */
 
+import { bodyPartValues } from "../src/email-body.js";
+
 // ── Helpers ──────────────────────────────────────────────────
 
 function compactScalar(value: unknown): string {
@@ -136,11 +138,7 @@ export function formatEmail(email: any): string {
   lines.push("");
 
   // Body content
-  const bodyValues = email.bodyValues as
-    | Record<string, { value: string }>
-    | undefined;
-  const textPartId = email.textBody?.[0]?.partId;
-  const textContent = textPartId && bodyValues?.[textPartId]?.value;
+  const textContent = bodyPartValues(email, "textBody").join("\n\n");
 
   if (textContent) {
     lines.push(textContent);
@@ -411,9 +409,7 @@ export function formatMemo(memo: any): string {
   lines.push("");
 
   // Body content
-  const bodyValues = memo.bodyValues as Record<string, { value: string }> | undefined;
-  const textPartId = memo.textBody?.[0]?.partId;
-  const text = textPartId && bodyValues?.[textPartId]?.value;
+  const text = bodyPartValues(memo, "textBody").join("\n\n");
   if (text) {
     lines.push(text);
   } else if (memo.preview) {

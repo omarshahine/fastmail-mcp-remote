@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { _resetCache } from "../src/permissions";
 import {
   createSendApproval,
@@ -33,6 +33,7 @@ function makeEnv(role: "admin" | "delegate" = "admin") {
   const config = { users: { [USER]: { role, disabled_categories: [] } }, default_role: "delegate", default_disabled_categories: [] };
   return {
     SEND_APPROVALS: approvalNamespace(),
+    ALLOWED_USERS: USER,
     OAUTH_KV: { get: vi.fn(async () => config) },
   } as unknown as Env;
 }
@@ -56,6 +57,42 @@ async function setup(role: "admin" | "delegate" = "admin") {
 
 describe("executeApprovedSend", () => {
   beforeEach(() => _resetCache());
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["", "other@example.com"])("rejects a removed user before draft access or claim: %j", async (allowlist) => {
+    const { env, record, client } = await setup();
+    Object.assign(env, { ALLOWED_USERS: allowlist });
+    const outcome = await executeApprovedSend(env, client as any, record, USER);
+    expect(outcome).toMatchObject({ kind: "refused", reason: "permission" });
+    expect(client.getDraftApprovalSnapshot).not.toHaveBeenCalled();
+    expect(client.submitDraft).not.toHaveBeenCalled();
+    expect((await getSendApproval(env, record.id))?.status).toBe("declined");
+  });
+
+  it("honors category revocation before accessing the draft", async () => {
+    const { env, record, client } = await setup();
+    (env.OAUTH_KV.get as any).mockResolvedValue({
+      users: { [USER]: { role: "admin", disabled_categories: ["SEND"] } },
+      default_role: "delegate", default_disabled_categories: [],
+    });
+    expect(await executeApprovedSend(env, client as any, record, USER)).toMatchObject({ kind: "refused", reason: "permission" });
+    expect(client.getDraftApprovalSnapshot).not.toHaveBeenCalled();
+    expect(client.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it("does not resubmit a replayed approval", async () => {
+    const { env, record, client } = await setup();
+    expect((await executeApprovedSend(env, client as any, record, USER)).kind).toBe("sent");
+    await executeApprovedSend(env, client as any, record, USER);
+    expect(client.submitDraft).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not submit an expired approval", async () => {
+    const { env, record, client } = await setup();
+    vi.spyOn(Date, "now").mockReturnValue(Date.parse(record.expiresAt) + 1000);
+    expect((await executeApprovedSend(env, client as any, record, USER)).kind).toBe("conflict");
+    expect(client.submitDraft).not.toHaveBeenCalled();
+  });
 
   it('sends a pending approval once and returns kind "sent" with status "sent"', async () => {
     const { env, record, client, payloadDigest } = await setup();

@@ -60,6 +60,7 @@ async function issueTokenPair(
 		user_login: args.user_login,
 		scope: args.scope,
 		expires_at: tokenExpiresAt,
+		refresh_token_hash: refreshTokenHash,
 	};
 	await kv.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,
@@ -553,6 +554,7 @@ async function handleRefreshTokenGrant(
 		user_login: refreshData.user_login,
 		scope: refreshData.scope,
 		expires_at: tokenExpiresAt,
+		refresh_token_hash: refreshTokenHash,
 	};
 	await env.OAUTH_KV.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,
@@ -1013,30 +1015,22 @@ export async function handleGetTokenCallback(request: Request, env: Env, url: UR
 			return renderDirectTokenError(`User ${userEmail} is not authorized`);
 		}
 
-		// Generate access token for MCP
-		const accessToken = generateToken();
-		const tokenHash = await hashToken(accessToken);
-		const tokenExpiresAt = getExpiresAt(TOKEN_TTL_SECONDS);
-
-		const mcpTokenData: OAuthTokenData = {
+		// Direct clients receive only the bearer, but it still needs the shared
+		// refresh record as its revocable session, just like OAuth-issued tokens.
+		const pair = await issueTokenPair(env.OAUTH_KV, {
 			client_id: 'direct-token',
 			user_id: userInfo.sub,
 			user_login: userEmail,
 			scope: DEFAULT_SCOPE,
-			expires_at: tokenExpiresAt,
-		};
-
-		await env.OAUTH_KV.put(`token:${tokenHash}`, JSON.stringify(mcpTokenData), {
-			expirationTtl: TOKEN_TTL_SECONDS,
 		});
 
 		// Calculate expiry for display
-		const expiryDate = new Date(tokenExpiresAt);
+		const expiryDate = new Date(getExpiresAt(pair.expires_in));
 		const expiryString = expiryDate.toLocaleDateString('en-US', {
 			month: 'long', day: 'numeric', year: 'numeric'
 		});
 
-		return renderDirectTokenSuccess(accessToken, userEmail, expiryString, url.origin);
+		return renderDirectTokenSuccess(pair.access_token, userEmail, expiryString, url.origin);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : 'Unknown error';
 		return renderDirectTokenError(message);

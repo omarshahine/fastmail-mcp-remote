@@ -66,6 +66,7 @@ function fakeClient() {
 function testEnv(): Env {
   return {
     SEND_APPROVAL_MODE: "required",
+    ALLOWED_USERS: "sender@example.com",
     WORKER_URL: "https://mail.example.test",
     SEND_APPROVALS: approvalNamespace(),
   } as unknown as Env;

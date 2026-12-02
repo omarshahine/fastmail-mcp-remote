@@ -166,20 +166,6 @@ export class FastmailMcpClient {
       // Not JSON — return as string (markdown, success messages, etc.)
     }
 
-    // Try finding JSON after preamble remnants (double newline separator)
-    const parts = cleaned.split("\n\n");
-    for (let i = parts.length - 1; i > 0; i--) {
-      const candidate = parts.slice(i).join("\n\n");
-      const trimmed = candidate.trim();
-      if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
-        try {
-          return JSON.parse(trimmed);
-        } catch {
-          // Keep looking
-        }
-      }
-    }
-
     return cleaned;
   }
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleGetTokenCallback, handleAuthorize, handleToken } from '../src/oauth-handler';
-import { CLIENT_TTL_SECONDS, DEFAULT_SCOPE, hashToken } from '../src/oauth-utils';
+import { CLIENT_TTL_SECONDS, DEFAULT_SCOPE, hashToken, validateAccessToken } from '../src/oauth-utils';
 import { OAuthCodeStore } from '../src/oauth-code-store';
 
 const TEAM_NAME = 'example-team';
@@ -23,10 +23,70 @@ function unsignedIdToken(): string {
 }
 
 afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 	vi.unstubAllGlobals();
 });
 
 describe('handleGetTokenCallback', () => {
+	it.each(['flag', 'delete'])('issues a valid headless bearer with a revocable backing session (%s)', async (revocation) => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-02T12:00:00Z'));
+		const keyPair = await crypto.subtle.generateKey({
+			name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+			publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256',
+		}, true, ['sign', 'verify']) as CryptoKeyPair;
+		const issuer = `https://${TEAM_NAME}.cloudflareaccess.com/cdn-cgi/access/sso/oidc/${CLIENT_ID}`;
+		const header = base64UrlJson({ alg: 'RS256', typ: 'JWT', kid: 'headless-test-key' });
+		const payload = base64UrlJson({
+			iss: issuer, aud: CLIENT_ID, exp: Math.floor(Date.now() / 1000) + 300,
+			sub: 'user-subject', email: 'allowed@example.com',
+		});
+		const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keyPair.privateKey, new TextEncoder().encode(`${header}.${payload}`));
+		const idToken = `${header}.${payload}.${Buffer.from(signature).toString('base64url')}`;
+		const publicKey = { ...await crypto.subtle.exportKey('jwk', keyPair.publicKey), kid: 'headless-test-key', alg: 'RS256', use: 'sig' };
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url === `${issuer}/token`) return Response.json({ id_token: idToken });
+			if (url === `${issuer}/jwks`) return Response.json({ keys: [publicKey] });
+			throw new Error('Unexpected provider request');
+		}));
+		const store = new Map<string, string>([['direct-token-state:state-headless', '{}']]);
+		const kv = {
+			get: vi.fn(async (key: string, type?: string) => {
+				const value = store.get(key);
+				return value === undefined ? null : type === 'json' ? JSON.parse(value) : value;
+			}),
+			put: vi.fn(async (key: string, value: string) => { store.set(key, value); }),
+			delete: vi.fn(async (key: string) => { store.delete(key); }),
+		};
+		const env = {
+			OAUTH_KV: kv, ACCESS_TEAM_NAME: TEAM_NAME, ACCESS_CLIENT_ID: CLIENT_ID,
+			ACCESS_CLIENT_SECRET: 'test-client-secret', ALLOWED_USERS: 'allowed@example.com',
+		} as unknown as Env;
+		const url = new URL('https://worker.example/get-token/callback?code=fixture&state=state-headless');
+		const response = await handleGetTokenCallback(new Request(url), env, url);
+		expect(response.status).toBe(200);
+		const html = await response.text();
+		const token = html.match(/<code id="token">([^<]+)<\/code>/)?.[1];
+		expect(token).toBeTruthy();
+		const accessKey = `token:${await hashToken(token!)}`;
+		const access = JSON.parse(store.get(accessKey)!);
+		expect(access).toMatchObject({ client_id: 'direct-token', user_login: 'allowed@example.com', refresh_token_hash: expect.any(String) });
+		const sessionKey = `refresh_token:${access.refresh_token_hash}`;
+		const session = JSON.parse(store.get(sessionKey)!);
+		expect(session).toMatchObject({ client_id: 'direct-token', access_token_hash: await hashToken(token!) });
+		expect(await validateAccessToken(env.OAUTH_KV, token!, env.ALLOWED_USERS!)).toMatchObject({ user_login: 'allowed@example.com' });
+		if (revocation === 'delete') store.delete(sessionKey);
+		else store.set(sessionKey, JSON.stringify({ ...session, revoked: true }));
+		const before = store.get(accessKey);
+		kv.put.mockClear();
+		vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+		expect(await validateAccessToken(env.OAUTH_KV, token!, env.ALLOWED_USERS!)).toBeNull();
+		expect(store.get(accessKey)).toBe(before);
+		expect(kv.put).not.toHaveBeenCalled();
+	});
+
 	it('rejects forged Access ID tokens before issuing MCP access tokens', async () => {
 		const kv = {
 			get: vi.fn(async () => JSON.stringify({ team_name: TEAM_NAME })),
@@ -394,8 +454,52 @@ describe('handleToken — client registration TTL slides on use', () => {
 			env(kv, store)
 		);
 		expect(response.status).toBe(200);
-		const body = (await response.json()) as { scope?: string };
+		const body = (await response.json()) as { scope?: string; access_token: string; refresh_token: string };
 		expect(body.scope).toBe('mcp:write');
+		expect(store[`token:${await hashToken(body.access_token)}`]).toMatchObject({
+			refresh_token_hash: await hashToken(body.refresh_token),
+		});
+	});
+
+	it.each(['flag', 'delete'])('revokes original and refreshed access tokens through the same session record (%s)', async (method) => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-01T12:00:00Z'));
+		const { kv, put, store } = makeKv({
+			'code:session-code': {
+				client_id: 'registered-client', user_id: 'user-1', user_login: 'allowed@example.com',
+				user_email: 'allowed@example.com', scope: DEFAULT_SCOPE,
+				redirect_uri: 'https://claude.ai/api/mcp/auth_callback',
+				code_challenge: null, code_challenge_method: null,
+				expires_at: new Date(Date.now() + 60_000).toISOString(), used: false,
+			},
+		});
+		const testEnv = env(kv, store);
+		const issued = await handleToken(tokenRequest({ grant_type: 'authorization_code', code: 'session-code',
+			client_id: 'registered-client', redirect_uri: 'https://claude.ai/api/mcp/auth_callback' }), testEnv);
+		expect(issued.status).toBe(200);
+		const pair = await issued.json() as { access_token: string; refresh_token: string };
+		const refreshKey = `refresh_token:${await hashToken(pair.refresh_token)}`;
+		const tokens = [pair.access_token];
+		for (let i = 0; i < 2; i++) {
+			const renewed = await handleToken(tokenRequest({ grant_type: 'refresh_token', refresh_token: pair.refresh_token }), testEnv);
+			expect(renewed.status).toBe(200);
+			tokens.push((await renewed.json() as { access_token: string }).access_token);
+		}
+		for (const token of tokens) {
+			expect(await validateAccessToken(kv as unknown as KVNamespace, token, testEnv.ALLOWED_USERS!)).not.toBeNull();
+		}
+		if (method === 'delete') delete store[refreshKey];
+		else store[refreshKey] = { ...(store[refreshKey] as object), revoked: true };
+		const before = structuredClone(store);
+		put.mockClear();
+		vi.setSystemTime(new Date('2026-12-02T12:00:00Z'));
+		for (const token of tokens) {
+			expect(await validateAccessToken(kv as unknown as KVNamespace, token, testEnv.ALLOWED_USERS!)).toBeNull();
+		}
+		const denied = await handleToken(tokenRequest({ grant_type: 'refresh_token', refresh_token: pair.refresh_token }), testEnv);
+		expect(denied.status).toBe(400);
+		expect(put).not.toHaveBeenCalled();
+		expect(store).toEqual(before);
 	});
 
 	it('slides the registration on the authorization_code grant', async () => {
@@ -566,6 +670,8 @@ describe('handleToken — client registration TTL slides on use', () => {
 			env(kv)
 		);
 		expect(first.status).toBe(200);
+		const firstBody = await first.json() as { access_token: string };
+		expect(await validateAccessToken(kv as unknown as KVNamespace, firstBody.access_token, 'allowed@example.com')).toBeNull();
 
 		expect(store[refreshKey]).toMatchObject({ revoked: true, access_token_hash: 'old-hash' });
 		expect(store[`refresh_token_usage:${tokenHash}`]).toMatchObject({
@@ -607,6 +713,8 @@ describe('handleToken — client registration TTL slides on use', () => {
 
 		expect(response.status).toBe(200);
 		expect(store[refreshKey]).toBeUndefined();
+		const body = await response.json() as { access_token: string };
+		expect(await validateAccessToken(kv as unknown as KVNamespace, body.access_token, 'allowed@example.com')).toBeNull();
 	});
 
 	it('still issues a token when the client record has already lapsed', async () => {

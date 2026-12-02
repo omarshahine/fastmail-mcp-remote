@@ -280,7 +280,11 @@ describe('validateAccessToken — keeps the client registration alive', () => {
 	};
 
 	function makeKv(overrides: Record<string, unknown> = {}) {
-		const store: Record<string, unknown> = { 'client:cli-client': { ...CLIENT }, ...overrides };
+		const store: Record<string, unknown> = {
+			'client:cli-client': { ...CLIENT },
+			'refresh_token:session-hash': { client_id: 'cli-client', user_id: 'user-1', user_login: ALLOWED_USERS, scope: 'mcp:read mcp:write' },
+			...overrides,
+		};
 		const put = vi.fn(async (key: string, value: string) => {
 			store[key] = JSON.parse(value);
 		});
@@ -308,6 +312,7 @@ describe('validateAccessToken — keeps the client registration alive', () => {
 				user_login: 'allowed@example.com',
 				scope: 'mcp:read mcp:write',
 				expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+				refresh_token_hash: 'session-hash',
 				...overrides,
 			},
 		};
@@ -328,7 +333,7 @@ describe('validateAccessToken — keeps the client registration alive', () => {
 		expect(writes[0][2]).toEqual({ expirationTtl: CLIENT_TTL_SECONDS });
 	});
 
-	it('stamps the token record so the next request pays no extra KV read', async () => {
+	it('stamps the token record so the next request avoids a client-registration read', async () => {
 		const { token, key, record } = await tokenStore();
 		const { kv, put, store } = makeKv({ [key]: record });
 
@@ -340,9 +345,9 @@ describe('validateAccessToken — keeps the client registration alive', () => {
 		await validateAccessToken(kv, token, ALLOWED_USERS);
 
 		expect(clientWrites(put)).toHaveLength(0);
-		// Only the token record is read on the throttled path.
+		// Client registration reads are throttled, but session revocation is not.
 		const readKeys = (kv.get as ReturnType<typeof vi.fn>).mock.calls.map((call: any[]) => call[0]);
-		expect(readKeys).toEqual([key]);
+		expect(readKeys).toEqual([key, 'refresh_token:session-hash']);
 	});
 
 	it('slides again once the daily throttle has elapsed', async () => {
@@ -385,6 +390,28 @@ describe('validateAccessToken — keeps the client registration alive', () => {
 		});
 		const { kv, put } = makeKv({ [key]: record });
 
+		expect(await validateAccessToken(kv, token, ALLOWED_USERS)).toBeNull();
+		expect(put).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		['revoked session', { revoked: true }],
+		['wrong client', { client_id: 'another-client' }],
+		['wrong identity', { user_id: 'another-user' }],
+	])('rejects %s without extending bearer or registration expiry', async (_name, changes) => {
+		const { token, key, record } = await tokenStore();
+		const { kv, put, store } = makeKv({ [key]: record });
+		store['refresh_token:session-hash'] = { ...(store['refresh_token:session-hash'] as object), ...changes };
+		expect(await validateAccessToken(kv, token, ALLOWED_USERS)).toBeNull();
+		expect(put).not.toHaveBeenCalled();
+	});
+
+	it('rejects a deleted session and legacy unlinked bearer tokens', async () => {
+		const { token, key, record } = await tokenStore();
+		const { kv, put, store } = makeKv({ [key]: record });
+		delete store['refresh_token:session-hash'];
+		expect(await validateAccessToken(kv, token, ALLOWED_USERS)).toBeNull();
+		delete (record as any).refresh_token_hash;
 		expect(await validateAccessToken(kv, token, ALLOWED_USERS)).toBeNull();
 		expect(put).not.toHaveBeenCalled();
 	});

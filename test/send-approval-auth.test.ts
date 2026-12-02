@@ -28,6 +28,7 @@ async function setup() {
   const env = {
     SEND_APPROVALS: approvalNamespace(),
     FASTMAIL_API_TOKEN: "test-token",
+    ALLOWED_USERS: USER,
     OAUTH_KV: {
       get: vi.fn(async (key: string) => (key === "config:permissions" ? config : forms.get(key) ?? null)),
       put: vi.fn(async (key: string, value: string) => { forms.set(key, value); }),
@@ -49,12 +50,29 @@ async function setup() {
     const response = await handleSendApprovalDecision(env, request, record.id);
     return { response, html: await response.text() };
   };
-  return { env, record, approve };
+  return { env, record, approve, forms };
 }
 
 describe("approval page outcomes", () => {
   beforeEach(() => _resetCache());
   afterEach(() => vi.restoreAllMocks());
+
+  it("refuses an existing review form after the user leaves the allowlist", async () => {
+    const { env, record, forms } = await setup();
+    forms.set("send-approval-form:pending-review", JSON.stringify({ approvalId: record.id, userLogin: USER }));
+    Object.assign(env, { ALLOWED_USERS: "other@example.com" });
+    const lookup = vi.spyOn(JmapClient.prototype, "getDraftApprovalSnapshot");
+    const submit = vi.spyOn(JmapClient.prototype, "submitDraft");
+    const response = await handleSendApprovalDecision(env, new Request(`https://worker.example.test/approve/send/${record.id}`, {
+      method: "POST", body: new URLSearchParams({ token: "pending-review", decision: "approve" }),
+    }), record.id);
+    const html = await response.text();
+    expect(response.status).toBe(403);
+    expect(html).toContain("no longer authorized");
+    expect(lookup).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+    expect((await getSendApproval(env, record.id))?.status).toBe("declined");
+  });
 
   it("a failure before the claim says nothing was sent and the retry sends once", async () => {
     const { env, record, approve } = await setup();

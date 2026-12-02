@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
+import { packFilename } from "./pack-json.mjs";
 
 const pluginDir = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -20,7 +21,7 @@ const packOutput = run(
   ["pack", "--ignore-scripts", "--json", "--pack-destination", packDir],
   pluginDir,
 );
-const [{ filename }] = JSON.parse(packOutput);
+const filename = packFilename(packOutput);
 const tarball = join(packDir, filename);
 
 const installDir = await mkdtemp(join(tmpdir(), "fastmail-cli-install-"));

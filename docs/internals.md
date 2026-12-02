@@ -17,11 +17,25 @@ On-demand reference for the OAuth flow, KV layout, Code Mode and Fastmail API li
 | Key Pattern | Data | TTL |
 |-------------|------|-----|
 | `state:{id}` | OAuth state (client_id, redirect_uri, PKCE, etc.) | 10 min |
-| `token:{hash}` | Access token info (user_id, scope) | 30 days |
+| `token:{hash}` | Access token info, including `refresh_token_hash` session link | 30 days, sliding on valid use |
+| `refresh_token:{hash}` | Session identity/scope and `revoked` kill switch, shared by all access descendants | None |
+| `refresh_token_usage:{hash}` | Latest access-token hash and refresh time (audit only) | 90 days |
 | `client:{id}` | Registered client info | 90 days |
 
 OAuth authorization codes live for one minute in the `AUTHORIZATION_CODES`
 Durable Object namespace. Each code has its own object so redemption is atomic.
+
+Access validation and refresh grants both reject missing or revoked refresh
+records. Setting `revoked: true` or deleting `refresh_token:{hash}` revokes the
+session's already-issued access tokens as KV changes propagate. Usage metadata
+does not grant authority and cannot undo revocation. Legacy access records without
+a session link fail closed; refresh them or sign in again (`fastmail auth`). The
+current `ALLOWED_USERS` value is also checked before bearer renewal, refresh
+grants, and execution of a reviewed send.
+
+The `/get-token` callback used by headless authentication issues the same linked
+token pair as the OAuth grant. It displays only the access token; the undisplayed
+refresh record remains its backing revocable session.
 
 ## Code Mode
 
