@@ -33,6 +33,10 @@ a session link fail closed; refresh them or sign in again (`fastmail auth`). The
 current `ALLOWED_USERS` value is also checked before bearer renewal, refresh
 grants, and execution of a reviewed send.
 
+The `/get-token` callback used by headless authentication issues the same linked
+token pair as the OAuth grant. It displays only the access token; the undisplayed
+refresh record remains its backing revocable session.
+
 ## Code Mode
 
 The `/mcp/code` endpoint uses Cloudflare's [Code Mode SDK](https://developers.cloudflare.com/dynamic-workers/code-mode/) and Dynamic Workers. It exposes two tools: `search` progressively discovers the OpenAPI operations, and `execute` runs JavaScript that can chain multiple operations in one sandbox execution.

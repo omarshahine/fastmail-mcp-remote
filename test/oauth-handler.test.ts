@@ -29,6 +29,64 @@ afterEach(() => {
 });
 
 describe('handleGetTokenCallback', () => {
+	it.each(['flag', 'delete'])('issues a valid headless bearer with a revocable backing session (%s)', async (revocation) => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date('2026-12-02T12:00:00Z'));
+		const keyPair = await crypto.subtle.generateKey({
+			name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048,
+			publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256',
+		}, true, ['sign', 'verify']) as CryptoKeyPair;
+		const issuer = `https://${TEAM_NAME}.cloudflareaccess.com/cdn-cgi/access/sso/oidc/${CLIENT_ID}`;
+		const header = base64UrlJson({ alg: 'RS256', typ: 'JWT', kid: 'headless-test-key' });
+		const payload = base64UrlJson({
+			iss: issuer, aud: CLIENT_ID, exp: Math.floor(Date.now() / 1000) + 300,
+			sub: 'user-subject', email: 'allowed@example.com',
+		});
+		const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', keyPair.privateKey, new TextEncoder().encode(`${header}.${payload}`));
+		const idToken = `${header}.${payload}.${Buffer.from(signature).toString('base64url')}`;
+		const publicKey = { ...await crypto.subtle.exportKey('jwk', keyPair.publicKey), kid: 'headless-test-key', alg: 'RS256', use: 'sig' };
+		vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request) => {
+			const url = String(input);
+			if (url === `${issuer}/token`) return Response.json({ id_token: idToken });
+			if (url === `${issuer}/jwks`) return Response.json({ keys: [publicKey] });
+			throw new Error('Unexpected provider request');
+		}));
+		const store = new Map<string, string>([['direct-token-state:state-headless', '{}']]);
+		const kv = {
+			get: vi.fn(async (key: string, type?: string) => {
+				const value = store.get(key);
+				return value === undefined ? null : type === 'json' ? JSON.parse(value) : value;
+			}),
+			put: vi.fn(async (key: string, value: string) => { store.set(key, value); }),
+			delete: vi.fn(async (key: string) => { store.delete(key); }),
+		};
+		const env = {
+			OAUTH_KV: kv, ACCESS_TEAM_NAME: TEAM_NAME, ACCESS_CLIENT_ID: CLIENT_ID,
+			ACCESS_CLIENT_SECRET: 'test-client-secret', ALLOWED_USERS: 'allowed@example.com',
+		} as unknown as Env;
+		const url = new URL('https://worker.example/get-token/callback?code=fixture&state=state-headless');
+		const response = await handleGetTokenCallback(new Request(url), env, url);
+		expect(response.status).toBe(200);
+		const html = await response.text();
+		const token = html.match(/<code id="token">([^<]+)<\/code>/)?.[1];
+		expect(token).toBeTruthy();
+		const accessKey = `token:${await hashToken(token!)}`;
+		const access = JSON.parse(store.get(accessKey)!);
+		expect(access).toMatchObject({ client_id: 'direct-token', user_login: 'allowed@example.com', refresh_token_hash: expect.any(String) });
+		const sessionKey = `refresh_token:${access.refresh_token_hash}`;
+		const session = JSON.parse(store.get(sessionKey)!);
+		expect(session).toMatchObject({ client_id: 'direct-token', access_token_hash: await hashToken(token!) });
+		expect(await validateAccessToken(env.OAUTH_KV, token!, env.ALLOWED_USERS!)).toMatchObject({ user_login: 'allowed@example.com' });
+		if (revocation === 'delete') store.delete(sessionKey);
+		else store.set(sessionKey, JSON.stringify({ ...session, revoked: true }));
+		const before = store.get(accessKey);
+		kv.put.mockClear();
+		vi.setSystemTime(new Date('2026-12-03T12:00:00Z'));
+		expect(await validateAccessToken(env.OAUTH_KV, token!, env.ALLOWED_USERS!)).toBeNull();
+		expect(store.get(accessKey)).toBe(before);
+		expect(kv.put).not.toHaveBeenCalled();
+	});
+
 	it('rejects forged Access ID tokens before issuing MCP access tokens', async () => {
 		const kv = {
 			get: vi.fn(async () => JSON.stringify({ team_name: TEAM_NAME })),

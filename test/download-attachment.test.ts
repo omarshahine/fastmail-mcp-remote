@@ -19,6 +19,20 @@ describe("attachment download presentation", () => {
     expect(attachmentFilename(name)).toBe(expected);
   });
 
+  it.each([
+    "CON", "PRN", "AUX", "NUL",
+    ...Array.from({ length: 9 }, (_, i) => `COM${i + 1}`),
+    ...Array.from({ length: 9 }, (_, i) => `LPT${i + 1}`),
+  ])("replaces Windows device basename %s with and without extensions, regardless of case", (device) => {
+    for (const name of [device, device.toLowerCase(), `${device}.txt`, `${device.toLowerCase()}.pdf`]) {
+      expect(attachmentFilename(name)).toBe("attachment");
+    }
+  });
+
+  it.each(["CONtent.pdf", "COM10.txt", "LPT0.txt", "annul.txt"])("retains ordinary filenames resembling device names: %s", (name) => {
+    expect(attachmentFilename(name)).toBe(name);
+  });
+
   it.each(["report.pdf", '$(touch marker);`id`\".txt', "../../$(id).txt"])(
     "returns filename metadata and a URL without shell instructions for %j", async (filename) => {
       let download!: (args: any) => Promise<any>;

@@ -1,6 +1,6 @@
 import TurndownService from 'turndown';
 import { parseHTML } from 'linkedom';
-import { bodyPartValues } from './email-body';
+import { bodyParts } from './email-body';
 
 /**
  * Converts HTML email bodies to clean markdown optimized for LLM consumption.
@@ -378,8 +378,12 @@ export function formatEmailAsMarkdown(email: any): string {
   parts.push('');
 
   // Body content — extract from bodyValues using partId references
-  const htmlContent = bodyPartValues(email, 'htmlBody').map(htmlToMarkdown).filter(Boolean).join('\n\n');
-  const textContent = bodyPartValues(email, 'textBody').join('\n\n');
+  const renderBody = (representation: 'htmlBody' | 'textBody') => bodyParts(email, representation)
+    .map(({ type, value }) => type?.toLowerCase() === 'text/html' ? htmlToMarkdown(value) : value)
+    .filter(Boolean)
+    .join('\n\n');
+  const htmlContent = renderBody('htmlBody');
+  const textContent = renderBody('textBody');
 
   if (htmlContent) {
     parts.push(htmlContent);

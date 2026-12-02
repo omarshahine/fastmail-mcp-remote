@@ -623,6 +623,8 @@ Legacy access tokens without `refresh_token_hash` are rejected because their
 session cannot be identified safely. Clients that retain a refresh token can
 exchange it for a linked access token. CLI users must sign in once with
 `fastmail auth` after upgrading the server. No provider credentials change.
+Headless clients can sign in with `fastmail auth --headless`; tokens issued by
+`/get-token` also have a backing revocable session.
 
 ## Delegate Access (Role-Based Permissions)
 

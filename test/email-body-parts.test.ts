@@ -10,7 +10,7 @@ afterEach(() => vi.restoreAllMocks());
 const email = {
   subject: "Multipart fixture",
   textBody: [{ partId: "missing" }, { partId: "empty" }, { partId: "text-1" }, { partId: "text-2" }],
-  htmlBody: [{ partId: "missing" }, { partId: "html-1" }, { partId: "html-2" }],
+  htmlBody: [{ partId: "missing", type: "text/html" }, { partId: "html-1", type: "text/html" }, { partId: "html-2", type: "text/html" }],
   bodyValues: {
     empty: { value: "   " },
     "text-1": { value: "First text part" }, "text-2": { value: "Second text part" },
@@ -43,6 +43,28 @@ describe("multipart email rendering", () => {
     const output = formatEmailAsMarkdown(email);
     expect(output).toContain("First HTML part\n\nSecond HTML part");
     expect(output).not.toContain("First text part");
+    expect(output).not.toContain(email.preview);
+  });
+
+  it.each(["htmlBody", "textBody"])("renders mixed MIME types in %s without parsing plain text as HTML", (representation) => {
+    const plain = "Use <account_id> exactly. Keep <b>literal tags</b> & entities.";
+    const mixed = {
+      ...email,
+      htmlBody: [], textBody: [],
+      [representation]: [
+        { partId: "intro", type: "text/html" },
+        { partId: "literal", type: "text/plain" },
+        { partId: "ending", type: "text/html" },
+      ],
+      bodyValues: {
+        intro: { value: "<p><strong>Introduction</strong></p>" },
+        literal: { value: plain },
+        ending: { value: "<p><em>Ending</em></p>" },
+      },
+    };
+    const output = formatEmailAsMarkdown(mixed);
+    expect(output).toContain(`**Introduction**\n\n${plain}\n\n*Ending*`);
+    expect(output).not.toContain("<strong>");
     expect(output).not.toContain(email.preview);
   });
 
