@@ -390,10 +390,12 @@ export interface OAuthTokenData {
 	user_login: string;
 	scope: string | null;
 	expires_at: string;
+	/** Shared revocation record. Missing on legacy access tokens, which must renew or reauthenticate. */
+	refresh_token_hash?: string;
 	/**
 	 * Last time this token's use slid the client registration TTL. Stamped on
 	 * the token record — which is rewritten on every validation anyway — so the
-	 * common path costs no extra KV read.
+	 * common path costs no extra client-registration read.
 	 */
 	client_ttl_slid_at?: string;
 }
@@ -502,7 +504,7 @@ export async function slideClientRegistrationTtl(
 // registration TTL. A valid bearer token is the same "a real user authenticated
 // for this client" proof the token grants carry, so slide the registration here
 // too, throttled by a stamp on the token record so the common request pays no
-// extra KV read.
+// extra client-registration read. Session revocation is checked on every use.
 export async function validateAccessToken(
 	kv: KVNamespace,
 	token: string,
@@ -525,6 +527,16 @@ export async function validateAccessToken(
 		} catch (e) {
 			console.warn(`[oauth] Failed to delete token for unauthorized user (non-fatal): ${e}`);
 		}
+		return null;
+	}
+
+	// Every access descendant uses the same immutable refresh record as its
+	// session kill switch. Never slide a bearer whose session is gone or revoked.
+	// Old unlinked bearers cannot be safely assigned to a family; fail closed.
+	if (!data.refresh_token_hash) return null;
+	const session = await kv.get<OAuthRefreshTokenData>(`refresh_token:${data.refresh_token_hash}`, 'json');
+	if (!session || session.revoked || session.client_id !== data.client_id ||
+		session.user_id !== data.user_id || session.user_login !== data.user_login || session.scope !== data.scope) {
 		return null;
 	}
 

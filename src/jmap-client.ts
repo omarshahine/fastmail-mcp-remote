@@ -1,4 +1,5 @@
 import { FastmailAuth } from './fastmail-auth';
+import { bodyPartValues } from './email-body';
 import { digestSendSnapshot, type SendApprovalSnapshot } from './send-approval';
 
 export interface JmapSession {
@@ -427,7 +428,7 @@ export class JmapClient {
     queryState: string;
     added: any[];
     removed: string[];
-    total: number;
+    total: number | null;
     isFullQuery: boolean;
   }> {
     const session = await this.getSession();
@@ -459,6 +460,7 @@ export class JmapClient {
               sort,
               sinceQueryState: options.sinceQueryState,
               maxChanges: limit,
+              calculateTotal: true,
             }, 'queryChanges'],
           ]
         };
@@ -494,7 +496,7 @@ export class JmapClient {
             queryState: changesResult.newQueryState,
             added: addedEmails,
             removed: removedIds,
-            total: changesResult.total ?? addedEmails.length,
+            total: changesResult.total ?? null,
             isFullQuery: false,
           };
         }
@@ -515,6 +517,7 @@ export class JmapClient {
           filter,
           sort,
           limit,
+          calculateTotal: true,
         }, 'query'],
         ['Email/get', {
           accountId: session.accountId,
@@ -532,7 +535,7 @@ export class JmapClient {
       queryState: queryResult.queryState,
       added: emails,
       removed: [],
-      total: queryResult.total ?? emails.length,
+      total: queryResult.total ?? null,
       isFullQuery: true,
     };
   }
@@ -2080,8 +2083,7 @@ export class JmapClient {
     }
 
     const memo = memos[0];
-    const textPartId = memo.textBody?.[0]?.partId;
-    const text = textPartId ? memo.bodyValues?.[textPartId]?.value || '' : '';
+    const text = bodyPartValues(memo, 'textBody').join('\n\n');
 
     return {
       memoId: memo.id,

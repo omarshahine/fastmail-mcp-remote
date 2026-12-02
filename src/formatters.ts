@@ -7,6 +7,8 @@
  * than pretty-printed JSON).
  */
 
+import { bodyPartValues } from "./email-body";
+
 // ── Helpers ──────────────────────────────────────────────────
 
 function compactScalar(value: unknown): string {
@@ -297,9 +299,7 @@ export function formatMemo(memo: any): string {
   if (memo.receivedAt) lines.push(`Created: ${formatDate(memo.receivedAt)}`);
   lines.push("");
 
-  const bodyValues = memo.bodyValues as Record<string, { value: string }> | undefined;
-  const textPartId = memo.textBody?.[0]?.partId;
-  const text = textPartId && bodyValues?.[textPartId]?.value;
+  const text = bodyPartValues(memo, "textBody").join("\n\n");
   if (text) {
     lines.push(text);
   } else if (memo.preview) {

@@ -60,6 +60,7 @@ async function issueTokenPair(
 		user_login: args.user_login,
 		scope: args.scope,
 		expires_at: tokenExpiresAt,
+		refresh_token_hash: refreshTokenHash,
 	};
 	await kv.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,
@@ -553,6 +554,7 @@ async function handleRefreshTokenGrant(
 		user_login: refreshData.user_login,
 		scope: refreshData.scope,
 		expires_at: tokenExpiresAt,
+		refresh_token_hash: refreshTokenHash,
 	};
 	await env.OAUTH_KV.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,

@@ -1,4 +1,5 @@
 import type { JmapClient } from "./jmap-client";
+import { isUserAllowed } from "./oauth-utils";
 import { getPermissionsConfig, getUserConfig, isToolAllowed } from "./permissions";
 import {
   claimSendApproval,
@@ -49,6 +50,9 @@ export async function executeApprovedSend(
   // cannot have sent anything; failures after it might have.
   let claimed = false;
   try {
+    if (!isUserAllowed(userLogin, env.ALLOWED_USERS || "")) {
+      return await decline("permission", "User is no longer authorized to send.");
+    }
     const permissions = await getPermissionsConfig(env.OAUTH_KV);
     const userConfig = getUserConfig(permissions, userLogin);
     const allowed = isToolAllowed(

@@ -20,6 +20,15 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deleted class.
 
 ### Fixed
+- Attachment downloads return a safe local basename and URL without generating
+  shell commands from received filenames.
+- Session revocation now blocks all issued access tokens through their shared
+  refresh record. Legacy unlinked access tokens require renewal or sign-in.
+- Reviewed sends recheck the current user allowlist before draft access or claim.
+- Inbox updates request accurate query totals and report unavailable totals as
+  unknown. Email and memo rendering keeps all available body parts, and CLI text
+  responses ending in JSON retain their preceding content. HTML cleanup preserves
+  ordinary MSO-looking text, substantive legal text and actionable footer links.
 - The approval page no longer says a send "cannot be retried" when it failed
   before anything was claimed. It now says nothing was sent and links back to
   the review page to try again. Uncertain sends still tell you to check Sent

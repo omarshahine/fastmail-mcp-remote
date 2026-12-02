@@ -610,9 +610,19 @@ legitimate:
 npx wrangler kv key delete --binding=OAUTH_KV "client:<id>" --remote
 ```
 
-Deleting a registration does not revoke access. Tokens are validated with no client
-lookup, so revoking a *session* still means removing the user from `ALLOWED_USERS`
-or setting `revoked: true` on the refresh-token record.
+Deleting a registration does not revoke access. To revoke one session, set
+`revoked: true` on its `refresh_token:<hash>` record, or delete that record.
+Every access token issued for that session, including tokens issued by later
+refresh grants, carries `refresh_token_hash` and checks this same record before
+authorizing or renewing its expiry. Refresh grants check it too. Revocation takes
+effect as the KV update propagates; KV is eventually consistent. Removing the user
+from `ALLOWED_USERS` separately blocks all of that user's sessions and pending
+reviewed sends.
+
+Legacy access tokens without `refresh_token_hash` are rejected because their
+session cannot be identified safely. Clients that retain a refresh token can
+exchange it for a linked access token. CLI users must sign in once with
+`fastmail auth` after upgrading the server. No provider credentials change.
 
 ## Delegate Access (Role-Based Permissions)
 

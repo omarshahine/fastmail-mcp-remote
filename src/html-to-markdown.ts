@@ -1,5 +1,6 @@
 import TurndownService from 'turndown';
 import { parseHTML } from 'linkedom';
+import { bodyPartValues } from './email-body';
 
 /**
  * Converts HTML email bodies to clean markdown optimized for LLM consumption.
@@ -35,8 +36,6 @@ function preprocessEmailHtml(html: string): string {
     .replace(/<!--\[if[^]*?<!\[endif\]-->/gi, '')
     // Remove Outlook namespace tags: <o:p>, </o:p>, <o:OfficeDocumentSettings>, etc.
     .replace(/<\/?o:[^>]*>/gi, '')
-    // Strip mso- styles from inline style attributes (keep other styles intact)
-    .replace(/\bmso-[^;:"']+:[^;:"']+;?/gi, '')
     // Remove large base64 data URIs (>500 chars) — embedded images the LLM can't see
     .replace(/url\(["']?data:[^)]{500,}["']?\)/gi, '')
     .replace(/src=["']data:[^"']{500,}["']/gi, '')
@@ -221,8 +220,9 @@ function cleanMarkdown(md: string): string {
     .replace(/\[\s+\]\([^)]*\)/g, '')
     // Remove image-in-link leftovers: [![](url)](url) patterns
     .replace(/\[\s*!\[\s*\]\([^)]*\)\s*\]\([^)]*\)/g, '')
-    // Strip generic legal boilerplate lines (but preserve unsubscribe/preferences content)
-    .replace(/^.*(?:©|all rights reserved|view in browser|view as a web page|view online version).*$/gim, '')
+    // Only bare, standalone boilerplate is unambiguous. Keep legal notices,
+    // mixed substantive text and all actionable links, including unsubscribe.
+    .replace(/^[ \t]*(?:all rights reserved[.!]?|view in browser|view as a web page|view online version)[ \t]*$/gim, '')
     // Collapse 3+ newlines to 2 (preserve paragraph breaks)
     .replace(/\n{3,}/g, '\n\n')
     // Remove lines that are only whitespace
@@ -378,15 +378,11 @@ export function formatEmailAsMarkdown(email: any): string {
   parts.push('');
 
   // Body content — extract from bodyValues using partId references
-  const bodyValues = email.bodyValues as Record<string, { value: string }> | undefined;
-  const htmlPartId = email.htmlBody?.[0]?.partId;
-  const textPartId = email.textBody?.[0]?.partId;
-
-  const htmlContent = htmlPartId && bodyValues?.[htmlPartId]?.value;
-  const textContent = textPartId && bodyValues?.[textPartId]?.value;
+  const htmlContent = bodyPartValues(email, 'htmlBody').map(htmlToMarkdown).filter(Boolean).join('\n\n');
+  const textContent = bodyPartValues(email, 'textBody').join('\n\n');
 
   if (htmlContent) {
-    parts.push(htmlToMarkdown(htmlContent));
+    parts.push(htmlContent);
   } else if (textContent) {
     parts.push(textContent);
   } else if (email.preview) {

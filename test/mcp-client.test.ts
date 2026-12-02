@@ -8,6 +8,22 @@ describe("FastmailMcpClient", () => {
     vi.restoreAllMocks();
   });
 
+  it.each([
+    'Message content before JSON\n\n{"example":true}',
+    'Instructions with a final array\n\n[1,2]',
+  ])("preserves the entire text response ending in JSON: %j", async (text) => {
+    const wrapper = new FastmailMcpClient("https://worker.example", "token");
+    (wrapper as any).client = { callTool: vi.fn().mockResolvedValue({ content: [{ type: "text", text }] }) };
+    await expect(wrapper.callTool("get_email")).resolves.toBe(text);
+  });
+
+  it("parses a complete datamarked JSON response after removing only known markers", async () => {
+    const wrapper = new FastmailMcpClient("https://worker.example", "token");
+    const text = `${getDatamarkingPreamble()}\n\n${JSON.stringify({ body: markUntrustedText("Complete body", "body") })}`;
+    (wrapper as any).client = { callTool: vi.fn().mockResolvedValue({ content: [{ type: "text", text }] }) };
+    await expect(wrapper.callTool("get_email")).resolves.toEqual({ body: "Complete body" });
+  });
+
   it("throws when an MCP tool result is marked as an error", async () => {
     const wrapper = new FastmailMcpClient("https://worker.example", "token");
     (wrapper as any).client = {

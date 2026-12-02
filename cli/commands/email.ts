@@ -459,9 +459,9 @@ export function registerEmailCommands(
       });
       if (typeof data === "string") {
         console.log(data);
-      } else if (data.curl) {
-        console.log(`File: ${data.filename} (${data.mimeType})`);
-        console.log(`Download: ${data.curl}`);
+      } else if (data.downloadUrl) {
+        console.log(`File: ${JSON.stringify(data.filename)} (${data.mimeType})`);
+        console.log(`Download URL: ${data.downloadUrl}`);
         console.log(`Note: ${data.note}`);
       } else {
         console.log(JSON.stringify(data, null, 2));
