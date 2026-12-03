@@ -382,13 +382,10 @@ export function formatEmailAsMarkdown(email: any): string {
     .map(({ type, value }) => type?.toLowerCase() === 'text/html' ? htmlToMarkdown(value) : value)
     .filter(Boolean)
     .join('\n\n');
-  const htmlContent = renderBody('htmlBody');
-  const textContent = renderBody('textBody');
+  const content = renderBody('htmlBody') || renderBody('textBody');
 
-  if (htmlContent) {
-    parts.push(htmlContent);
-  } else if (textContent) {
-    parts.push(textContent);
+  if (content) {
+    parts.push(content);
   } else if (email.preview) {
     parts.push(email.preview);
   }
