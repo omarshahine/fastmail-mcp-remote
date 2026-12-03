@@ -19,11 +19,10 @@ export function attachmentFilename(name: string | undefined): string {
   const dot = sanitized.lastIndexOf(".");
   const extension = dot > 0 ? sanitized.slice(dot) : "";
   const extensionBytes = encoder.encode(extension).length;
-  // If the extension alone exceeds the budget, keep a prefix of the full name.
-  const cleaned =
-    extension && extensionBytes < MAX_FILENAME_BYTES
-      ? utf8Prefix(sanitized.slice(0, dot), MAX_FILENAME_BYTES - extensionBytes) + extension
-      : utf8Prefix(sanitized, MAX_FILENAME_BYTES);
+  const stem =
+    extension && extensionBytes < MAX_FILENAME_BYTES ? utf8Prefix(sanitized.slice(0, dot), MAX_FILENAME_BYTES - extensionBytes) : "";
+  // Keep the extension only if a stem code point fits; otherwise trim the full name.
+  const cleaned = stem ? stem + extension : utf8Prefix(sanitized, MAX_FILENAME_BYTES);
   const reservedDevice = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)/i.test(cleaned);
   return !cleaned || /^\.+$/.test(cleaned) || reservedDevice ? "attachment" : cleaned;
 }

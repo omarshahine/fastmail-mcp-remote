@@ -7,7 +7,9 @@ vi.mock("linkedom", async (importOriginal) => {
   return { ...actual, parseHTML: vi.fn(actual.parseHTML) };
 });
 
-beforeEach(() => vi.mocked(parseHTML).mockClear());
+beforeEach(() => {
+  vi.mocked(parseHTML).mockClear();
+});
 
 describe("Markdown body fallback", () => {
   it("converts a shared HTML part only once when both representations reference it", () => {

@@ -57,6 +57,13 @@ describe("attachment download presentation", () => {
     expect(new TextDecoder().decode(new TextEncoder().encode(result))).toBe(result);
   });
 
+  it.each(["é", "文", "😀"])("keeps the %s stem when the extension leaves too few bytes for it", (stem) => {
+    const result = attachmentFilename(`${stem}.${"a".repeat(253)}`);
+    expect(result).toBe(`${stem}.${"a".repeat(254 - new TextEncoder().encode(stem).length)}`);
+    expect(new TextEncoder().encode(result).length).toBe(255);
+    expect(new TextDecoder().decode(new TextEncoder().encode(result))).toBe(result);
+  });
+
   it.each(["report.pdf", '$(touch marker);`id`\".txt', "../../$(id).txt"])(
     "returns filename metadata and a URL without shell instructions for %j",
     async (filename) => {
