@@ -1875,7 +1875,12 @@ export class JmapClient {
       };
 
       const response = await this.makeRequest(request);
-      return response.methodResponses[0][1].list[0];
+      const result = response.methodResponses[0][1];
+      const mailbox = result.list?.[0];
+      if (!mailbox) {
+        throw new Error(`Mailbox with ID '${mailboxId}' not found`);
+      }
+      return mailbox;
     } else {
       const mailboxes = await this.getMailboxes();
       return mailboxes.map(mb => ({
