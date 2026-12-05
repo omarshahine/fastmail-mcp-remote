@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { URL } from 'node:url';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('openclaw/plugin-sdk/plugin-entry', () => ({ definePluginEntry: (entry: unknown) => entry }));
 vi.mock('../openclaw-plugin/src/cli-runner', async (original) => ({
@@ -26,6 +26,10 @@ function register(disabledCategories: string[] = []) {
 }
 
 describe('OpenClaw tool contracts and approval policy', () => {
+  beforeEach(() => {
+    vi.mocked(runTool).mockClear();
+  });
+
   it('declares every registered tool exactly once', () => {
     const manifest = JSON.parse(readFileSync(new URL('../openclaw-plugin/openclaw.plugin.json', import.meta.url), 'utf8'));
     const names = register().tools.map(tool => tool.name).sort();
