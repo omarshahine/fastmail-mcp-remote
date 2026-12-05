@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { URL } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('openclaw/plugin-sdk/plugin-entry', () => ({ definePluginEntry: (entry: unknown) => entry }));
@@ -6,8 +7,12 @@ vi.mock('../openclaw-plugin/src/cli-runner', async (original) => ({
   ...await original<typeof import('../openclaw-plugin/src/cli-runner')>(),
   runTool: vi.fn(async () => ({ content: [{ type: 'text', text: 'fake CLI' }] })),
 }));
-import plugin from '../openclaw-plugin/index';
 import { runTool } from '../openclaw-plugin/src/cli-runner';
+
+// The Worker typecheck does not install the plugin's optional OpenClaw SDK.
+// Load the entry at runtime, where the Vitest SDK alias is available.
+const pluginPath = '../openclaw-plugin/index.ts';
+const { default: plugin } = await import(pluginPath);
 
 function register(disabledCategories: string[] = []) {
   const tools: any[] = [];
@@ -47,7 +52,7 @@ describe('OpenClaw tool contracts and approval policy', () => {
         subject: 'fake subject', sendImmediately: true,
       });
       const args = vi.mocked(runTool).mock.calls[0]?.[0] ?? [];
-      if (args.some(arg => ['send', 'reply', 'forward', 'delete', 'move'].includes(arg))) {
+      if (args.some(arg => /^(send|reply|forward|delete|move)(-|$)/.test(arg))) {
         checked.push(tool.name);
         expect(approval(tool.name), tool.name).toMatchObject({ timeoutMs: 120_000, timeoutBehavior: 'deny' });
       }
