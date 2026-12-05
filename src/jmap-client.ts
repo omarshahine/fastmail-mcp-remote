@@ -1875,7 +1875,15 @@ export class JmapClient {
       };
 
       const response = await this.makeRequest(request);
-      return response.methodResponses[0][1].list[0];
+      const result = response.methodResponses[0][1];
+      if (!Array.isArray(result.list)) {
+        throw new Error('JMAP protocol error: Mailbox/get response list must be an array');
+      }
+      const mailbox = result.list[0];
+      if (!mailbox) {
+        throw new Error(`Mailbox with ID '${mailboxId}' not found`);
+      }
+      return mailbox;
     } else {
       const mailboxes = await this.getMailboxes();
       return mailboxes.map(mb => ({
