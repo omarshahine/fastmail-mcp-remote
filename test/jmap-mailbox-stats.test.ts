@@ -30,13 +30,20 @@ describe("JmapClient getMailboxStats", () => {
     }));
   });
 
-  it.each([
-    { list: [], notFound: ["missing-mailbox"] },
-    {},
-  ])("rejects when no mailbox is returned: %j", async (result) => {
-    const client = makeClient(result);
+  it("rejects when the mailbox is not found", async () => {
+    const client = makeClient({ list: [], notFound: ["missing-mailbox"] });
 
     await expect(client.getMailboxStats("missing-mailbox"))
       .rejects.toThrow("Mailbox with ID 'missing-mailbox' not found");
   });
+
+  it.each([{}, { list: null }, { list: {} }, { list: "invalid" }])(
+    "reports a protocol error for a malformed result: %j",
+    async (result) => {
+      const client = makeClient(result);
+
+      await expect(client.getMailboxStats("mailbox-1"))
+        .rejects.toThrow("JMAP protocol error: Mailbox/get response list must be an array");
+    },
+  );
 });
