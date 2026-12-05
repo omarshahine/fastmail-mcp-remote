@@ -51,6 +51,7 @@ const TOOL_APPROVALS: Record<string, ApprovalGate> = {
   // Outbound — sends email on behalf of user
   fastmail_send_email: { severity: "warning", description: "Send a new email" },
   fastmail_reply_to_email: { severity: "warning", description: "Send a reply" },
+  fastmail_forward_email: { severity: "warning", description: "Forward an email" },
 
   // Reads email content — untrusted data enters agent context
   fastmail_get_email: { severity: "info", description: "Read email body (untrusted content)" },
@@ -68,6 +69,8 @@ const TOOL_APPROVALS: Record<string, ApprovalGate> = {
 
   // Single delete — irreversible
   fastmail_delete: { severity: "info", description: "Delete an email" },
+  fastmail_delete_memo: { severity: "info", description: "Delete an email memo" },
+  fastmail_move: { severity: "info", description: "Move an email" },
 };
 
 /**
@@ -124,6 +127,7 @@ const TOOL_CATEGORIES: Record<string, string> = {
 
   // REPLY
   fastmail_reply_to_email: "REPLY",
+  fastmail_forward_email: "REPLY",
 
   // SEND
   fastmail_send_email: "SEND",
