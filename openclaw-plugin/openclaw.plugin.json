@@ -82,6 +82,7 @@
       "fastmail_create_draft",
       "fastmail_update_draft",
       "fastmail_reply_to_email",
+      "fastmail_forward_email",
       "fastmail_send_email"
     ]
   }
