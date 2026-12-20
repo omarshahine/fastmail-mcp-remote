@@ -930,7 +930,8 @@ export class JmapClient {
    *
    * Everything except the body is preserved from the existing draft: recipients,
    * subject, From identity, threading headers (inReplyTo/references), mailboxes, and
-   * attachments (re-referenced by blobId — no re-upload). Callers pass the final
+   * existing attachments (re-referenced by blobId). New attachments are uploaded
+   * and appended to the replacement draft. Callers pass the final
    * text/HTML body (any reply quote already appended), matching createDraft's contract.
    *
    * The create runs first as its own request; the destroy only runs once we have a
@@ -943,6 +944,7 @@ export class JmapClient {
     textBody?: string;
     htmlBody?: string;
     draft?: any;
+    attachments?: AttachmentInput[];
   }): Promise<string> {
     const session = await this.getSession();
 
@@ -981,15 +983,18 @@ export class JmapClient {
       ...(existing.references && { references: existing.references }),
     };
 
-    // Preserve attachments (including inline cid: images) by blobId — no re-upload.
-    if (existing.attachments && existing.attachments.length > 0) {
-      emailObject.attachments = existing.attachments.map((att: any) => ({
-        blobId: att.blobId,
-        type: att.type,
-        name: att.name,
-        ...(att.cid && { cid: att.cid }),
-        ...(att.disposition && { disposition: att.disposition }),
-      }));
+    // Preserve attachments (including inline cid: images) by blobId.
+    const existingAttachments = (existing.attachments ?? []).map((att: JmapEmailAttachment) => ({
+      blobId: att.blobId,
+      type: att.type,
+      name: att.name,
+      ...(att.cid && { cid: att.cid }),
+      ...(att.disposition && { disposition: att.disposition }),
+    }));
+    const uploadedAttachments = await this.uploadAttachments(params.attachments);
+    const allAttachments = [...existingAttachments, ...this.toJmapAttachments(uploadedAttachments)];
+    if (allAttachments.length > 0) {
+      emailObject.attachments = allAttachments;
     }
 
     // 1. Create the replacement draft first — never destroy before we have a good copy.
