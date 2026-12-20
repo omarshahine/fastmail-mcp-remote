@@ -104,8 +104,8 @@ cli/
 - `get_email` - Get a specific email by ID (includes threading: messageId, inReplyTo, references, threadId)
 - `send_email` - Send an email (supports attachments and reply threading)
 - `create_draft` - Create a draft email (supports attachments and reply threading)
-- `update_draft` - Edit an existing draft's body (creates a replacement draft — the ID changes; re-derives the quoted original for reply drafts)
-- `reply_to_email` - Reply to an email with automatic threading and quoting (like Fastmail's reply button)
+- `update_draft` - Edit an existing draft's body and optionally add files. The replacement draft gets a new ID and keeps existing attachments and the reply quote.
+- `reply_to_email` - Reply to an email with automatic threading, quoting, and optional file attachments
 - `forward_email` - Forward an email with a standard forwarded-message header, the original body, and its attachments (like Fastmail's forward button)
 - `search_emails` - Search emails
 - `get_recent_emails` - Get most recent emails
@@ -206,15 +206,31 @@ The `reply_to_email` tool provides a convenient way to reply to emails with prop
 | `body` | string | required | Your reply message (plain text) |
 | `htmlBody` | string | optional | Your reply message (HTML) |
 | `markdownBody` | string | optional | Your reply message (Markdown, auto-converted to HTML) |
+| `attachments` | array | optional | Files to attach. Each needs `filename`, `mimeType`, and base64-encoded `content` (max 25 MB per file). |
 | `replyAll` | boolean | `false` | Reply to all recipients (sender + CC) |
-| `sendImmediately` | boolean | `false` | Send immediately vs create draft |
+| `sendImmediately` | boolean | `false` | Request a send through the configured approval flow or leave the reply as a draft |
 | `excludeQuote` | boolean | `false` | Skip quoting the original message |
+
+Replies with attachments use the browser review page when send approval is required.
 
 **What it handles automatically:**
 - **Recipients**: Uses `replyTo` or `from` address; `replyAll` includes CC recipients
 - **Subject**: Adds "Re:" prefix if not already present
 - **Threading**: Sets `inReplyTo` and `references` headers for proper threading
 - **Quoting**: Formats quoted original in Fastmail style with attribution line
+
+### Editing Drafts
+
+Use `update_draft` with the current draft ID and your revised message. It returns a new draft ID. For replies and forwards, provide your own message text and the tool appends the quote automatically.
+
+| Parameter | Type | Default | Description |
+|-----------|------|---------|-------------|
+| `draftId` | string | required | ID of the draft to edit |
+| `body` | string | required | Revised message in plain text |
+| `htmlBody` / `markdownBody` | string | optional | Formatted message body. Markdown takes precedence. |
+| `attachments` | array | optional | Additional files with `filename`, `mimeType`, and base64-encoded `content` (max 25 MB per file). Existing attachments are kept. |
+| `replyToEmailId` | string | optional | Source email for the reply quote. Defaults to lookup via the draft's In-Reply-To header. |
+| `excludeQuote` | boolean | `false` | Omit the quoted or forwarded message |
 
 ### Forwarding Emails
 

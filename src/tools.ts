@@ -714,6 +714,17 @@ export function createToolRegistrar(
   } as unknown as ToolRegistrar;
 }
 
+const attachmentInputs = z
+  .array(
+    z.object({
+      filename: z.string().describe("Filename for the attachment (e.g., 'report.pdf')"),
+      mimeType: z.string().describe("MIME type (e.g., 'application/pdf', 'image/png')"),
+      content: z.string().describe("Base64-encoded file content"),
+    }),
+  )
+  .optional()
+  .describe("File attachments (optional). Each attachment needs filename, mimeType, and base64 content. Max 25MB per file.");
+
 /**
  * Register all Fastmail MCP tools on the given server.
  *
@@ -824,16 +835,7 @@ export function registerAllTools(
             .string()
             .optional()
             .describe("Markdown body (optional). Converted to HTML automatically. Takes precedence over htmlBody if both provided."),
-          attachments: z
-            .array(
-              z.object({
-                filename: z.string().describe("Filename for the attachment (e.g., 'report.pdf')"),
-                mimeType: z.string().describe("MIME type (e.g., 'application/pdf', 'image/png')"),
-                content: z.string().describe("Base64-encoded file content"),
-              }),
-            )
-            .optional()
-            .describe("File attachments (optional). Each attachment needs filename, mimeType, and base64 content. Max 25MB per file."),
+          attachments: attachmentInputs,
           inReplyTo: z
             .array(z.string())
             .optional()
@@ -952,16 +954,7 @@ export function registerAllTools(
           .string()
           .optional()
           .describe("Markdown body (optional). Converted to HTML automatically. Takes precedence over htmlBody if both provided."),
-        attachments: z
-          .array(
-            z.object({
-              filename: z.string().describe("Filename for the attachment (e.g., 'report.pdf')"),
-              mimeType: z.string().describe("MIME type (e.g., 'application/pdf', 'image/png')"),
-              content: z.string().describe("Base64-encoded file content"),
-            }),
-          )
-          .optional()
-          .describe("File attachments (optional). Each attachment needs filename, mimeType, and base64 content. Max 25MB per file."),
+        attachments: attachmentInputs,
         inReplyTo: z
           .array(z.string())
           .optional()
@@ -1014,7 +1007,7 @@ export function registerAllTools(
     server.registerTool(
       "reply_to_email",
       {
-        description: "Reply to an email with proper threading and quoting, just like Fastmail's reply button. Automatically handles recipients, subject, threading headers, and quotes the original message. This is the ONLY correct way to draft or send a reply. With sendImmediately=false (default), it creates a reply draft. With sendImmediately=true in required-approval mode, it returns an authenticated review URL and submits only after approval. Do NOT use create_draft for replies.",
+        description: "Reply to an email with proper threading and quoting, just like Fastmail's reply button. Automatically handles recipients, subject, threading headers, and quotes the original message. Supports file attachments via base64-encoded content. This is the ONLY correct way to draft or send a reply. With sendImmediately=false (default), it creates a reply draft. With sendImmediately=true in required-approval mode, it returns an authenticated review URL and submits only after approval. Do NOT use create_draft for replies.",
         inputSchema: {
           emailId: z.string().describe("ID of the email to reply to"),
           body: z.string().describe("Your reply message (plain text)"),
@@ -1029,13 +1022,14 @@ export function registerAllTools(
             .string()
             .optional()
             .describe("Sender email address (optional, defaults to account primary email). Use list_identities to see available aliases."),
+          attachments: attachmentInputs,
           replyAll: z.boolean().default(false).describe("If true, reply to all recipients (sender + CC). Default is reply to sender only."),
           sendImmediately: z.boolean().default(false).describe("If true, send the reply immediately. If false (default), create a draft."),
           excludeQuote: z.boolean().default(false).describe("If true, don't include quoted original message. Default includes quote."),
         },
         _meta: SEND_REVIEW_META,
       },
-      async ({ emailId, body, htmlBody, markdownBody, from, replyAll, sendImmediately, excludeQuote }, extra) => {
+      async ({ emailId, body, htmlBody, markdownBody, from, replyAll, sendImmediately, excludeQuote, attachments }, extra) => {
         // DEFENSE-IN-DEPTH: Block delegates from sending replies immediately
         if (sendImmediately) {
           const denied = await ctx.checkToolPermission('reply_to_email', { sendImmediately: true });
@@ -1091,46 +1085,31 @@ export function registerAllTools(
             ? `<div>${replyHtml}</div>${quotedHtml}`
             : `<div style="white-space: pre-wrap;">${body.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>${quotedHtml}`;
 
+          const reply = {
+            to: toRecipients,
+            cc: ccRecipients.length > 0 ? ccRecipients : undefined,
+            from,
+            subject,
+            textBody: finalTextBody,
+            htmlBody: finalHtmlBody,
+            inReplyTo,
+            references,
+            attachments,
+          };
+
           if (sendImmediately) {
             if (requiresServerApproval(ctx)) {
-              const draftId = await client.createDraft({
-                to: toRecipients,
-                cc: ccRecipients.length > 0 ? ccRecipients : undefined,
-                from,
-                subject,
-                textBody: finalTextBody,
-                htmlBody: finalHtmlBody,
-                inReplyTo,
-                references,
-              });
+              const draftId = await client.createDraft(reply);
               return await prepareSendApproval(ctx, extra, "reply_to_email", draftId, {
                 inlineApprovalEnabled: server.inlineApprovalEnabled,
               });
             }
-            const submissionId = await client.sendEmail({
-              to: toRecipients,
-              cc: ccRecipients.length > 0 ? ccRecipients : undefined,
-              from,
-              subject,
-              textBody: finalTextBody,
-              htmlBody: finalHtmlBody,
-              inReplyTo,
-              references,
-            });
+            const submissionId = await client.sendEmail(reply);
             return sentResult(
               `Reply sent successfully. Submission ID: ${submissionId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}`,
             );
           } else {
-            const draftId = await client.createDraft({
-              to: toRecipients,
-              cc: ccRecipients.length > 0 ? ccRecipients : undefined,
-              from,
-              subject,
-              textBody: finalTextBody,
-              htmlBody: finalHtmlBody,
-              inReplyTo,
-              references,
-            });
+            const draftId = await client.createDraft(reply);
             return draftResult(
               `Reply draft created successfully. Draft ID: ${draftId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}\nSubject: ${subject}`,
               draftId,
@@ -1401,7 +1380,7 @@ export function registerAllTools(
   if (shouldRegister("update_draft")) {
     server.tool(
       "update_draft",
-      "Edit the body of an existing draft, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and attachments are preserved automatically. For a reply or forward draft, provide only your message text: the quoted original (or forwarded message) is re-derived and re-appended beneath it (from `replyToEmailId` if given, otherwise found via the draft's In-Reply-To header; a forward draft keeps its existing forwarded block). Only messages in Drafts can be edited.",
+      "Edit the body of an existing draft, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. Use attachments to add files to the draft. For a reply or forward draft, provide only your message text: the quoted original (or forwarded message) is re-derived and re-appended beneath it (from `replyToEmailId` if given, otherwise found via the draft's In-Reply-To header; a forward draft keeps its existing forwarded block). Only messages in Drafts can be edited.",
       {
         draftId: z.string().describe("ID of the draft to edit."),
         body: z.string().describe("The new message body (plain text). For a reply draft, provide only your message — the quoted original is re-appended automatically."),
@@ -1410,6 +1389,7 @@ export function registerAllTools(
           .string()
           .optional()
           .describe("New message body (Markdown, optional). Converted to HTML automatically. Takes precedence over htmlBody if both provided."),
+        attachments: attachmentInputs,
         replyToEmailId: z
           .string()
           .optional()
@@ -1419,7 +1399,7 @@ export function registerAllTools(
           .default(false)
           .describe("If true, don't include a quoted original — your body becomes the entire draft. Default re-derives and keeps the quote for reply drafts."),
       },
-      async ({ draftId, body, htmlBody, markdownBody, replyToEmailId, excludeQuote }) => {
+      async ({ draftId, body, htmlBody, markdownBody, replyToEmailId, excludeQuote, attachments }) => {
         try {
           const client = ctx.getJmapClient();
           const draft = await client.getEmailById(draftId);
@@ -1464,6 +1444,7 @@ export function registerAllTools(
             textBody: finalTextBody,
             htmlBody: finalHtmlBody,
             draft,
+            attachments,
           });
 
           return {
