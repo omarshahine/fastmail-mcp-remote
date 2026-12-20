@@ -117,13 +117,16 @@ describe("reply and draft attachments", () => {
     expect(methods[1][1].create.submission.emailId).toBe("#draft");
   });
 
-  it("rejects a file over 25 MB before uploading or creating a draft", async () => {
+  it.each([
+    ["oversized", () => Buffer.alloc(25 * 1024 * 1024 + 1).toString("base64"), "Maximum upload size is 25MB"],
+    ["invalid base64", () => "!", "Invalid base64 content"],
+  ])("rejects a second file with %s content before any uploads", async (_label, makeContent, error) => {
     const { reply, upload, makeRequest } = setup();
-    const content = Buffer.alloc(25 * 1024 * 1024 + 1).toString("base64");
-    const result = await reply({ ...replyArgs, attachments: [{ ...files[0], content }] }, {});
+    const attachments = [files[0], { ...files[1], content: makeContent() }];
+    const result = await reply({ ...replyArgs, attachments }, {});
 
     expect(result.isError).toBe(true);
-    expect(result.content[0].text).toContain("Maximum upload size is 25MB");
+    expect(result.content[0].text).toContain(error);
     expect(upload).not.toHaveBeenCalled();
     expect(makeRequest).not.toHaveBeenCalled();
   });

@@ -325,6 +325,8 @@ describe("outbound tool approval gate", () => {
         receivedAt: "2026-01-01T00:00:00Z",
       }),
       createDraft: vi.fn().mockResolvedValue("draft-reply"),
+      getIdentities: vi.fn().mockResolvedValue([{ email: "sender@example.com" }]),
+      findPreviouslySentRecipients: vi.fn().mockResolvedValue(new Set(approvedSnapshot.to)),
       getDraftApprovalSnapshot: vi.fn().mockResolvedValue(approvedSnapshot),
       sendEmail: vi.fn(),
       submitDraft: vi.fn().mockResolvedValue("submission-1"),

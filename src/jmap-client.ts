@@ -182,6 +182,18 @@ export function decodeBase64(content: string): Uint8Array {
   return bytes;
 }
 
+function decodeUploadContent(content: string): Uint8Array {
+  const bytes = decodeBase64(content);
+
+  if (bytes.length > MAX_UPLOAD_SIZE) {
+    throw new Error(
+      `Attachment is too large (${Math.round(bytes.length / 1024 / 1024)}MB). ` +
+      `Maximum upload size is ${MAX_UPLOAD_SIZE / 1024 / 1024}MB.`
+    );
+  }
+  return bytes;
+}
+
 export class JmapClient {
   private auth: FastmailAuth;
   private session: JmapSession | null = null;
@@ -289,23 +301,15 @@ export class JmapClient {
   }
 
   async uploadBlob(content: string, mimeType: string): Promise<UploadedBlob> {
+    validateMimeType(mimeType);
+    return this.uploadBlobBytes(decodeUploadContent(content), mimeType);
+  }
+
+  private async uploadBlobBytes(bytes: Uint8Array, mimeType: string): Promise<UploadedBlob> {
     const session = await this.getSession();
 
     if (!session.uploadUrl) {
       throw new Error('Upload capability not available in session');
-    }
-
-    // Validate MIME type
-    validateMimeType(mimeType);
-
-    // Decode and validate base64 content
-    const bytes = decodeBase64(content);
-
-    if (bytes.length > MAX_UPLOAD_SIZE) {
-      throw new Error(
-        `Attachment is too large (${Math.round(bytes.length / 1024 / 1024)}MB). ` +
-        `Maximum upload size is ${MAX_UPLOAD_SIZE / 1024 / 1024}MB.`
-      );
     }
 
     // Build upload URL with accountId
@@ -343,23 +347,19 @@ export class JmapClient {
    * @returns Array of uploaded attachment metadata
    */
   private async uploadAttachments(attachments?: AttachmentInput[]): Promise<UploadedAttachment[]> {
-    if (!attachments || attachments.length === 0) {
-      return [];
-    }
+    // Decode and validate the entire batch before starting any uploads.
+    const validatedAttachments = (attachments ?? []).map(({ filename, mimeType, content }) => {
+      validateFilename(filename);
+      validateMimeType(mimeType);
+      return { filename, mimeType, bytes: decodeUploadContent(content) };
+    });
 
-    // Validate all attachments first before uploading
-    for (const attachment of attachments) {
-      validateFilename(attachment.filename);
-      validateMimeType(attachment.mimeType);
-    }
-
-    // Upload in parallel for better performance
-    const uploadPromises = attachments.map(async (attachment) => {
-      const uploaded = await this.uploadBlob(attachment.content, attachment.mimeType);
+    const uploadPromises = validatedAttachments.map(async ({ filename, mimeType, bytes }) => {
+      const uploaded = await this.uploadBlobBytes(bytes, mimeType);
       return {
         blobId: uploaded.blobId,
-        type: attachment.mimeType,
-        name: attachment.filename,
+        type: mimeType,
+        name: filename,
         size: uploaded.size
       };
     });
