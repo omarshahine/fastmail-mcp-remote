@@ -193,18 +193,18 @@ export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessL
 		: 'Sending new emails and copies is';
 
 	// "Email is off" is true only when Write and Send have nothing for it either.
-	const usedElsewhere: Record<string, boolean> = {
-		email: drafts || replies || organize || sendNew,
-		calendars: events,
-	};
-	const onlyReadingOff = readOff.some((name) => usedElsewhere[name]);
+	// Not "reading" for email: Send can still load the review of an email that it sends.
+	const emailUsed = readOff.includes('email') && (drafts || replies || organize || sendNew);
+	const otherOff = emailUsed ? readOff.filter((name) => name !== 'email') : readOff;
+	const onlyReadingOff = otherOff.includes('calendars') && events;
 	return {
 		read: {
 			on: readOn.length ? `Search and read your ${list(readOn)}` : 'See which functions it may use, your sign-in address and your role',
 			off: offSentences([
-				readOff.length === 0 ? ''
-					: onlyReadingOff ? `Reading ${list(readOff)} is`
-					: `${capitalize(list(readOff))} ${readOff.join() === 'email' ? 'is' : 'are'}`,
+				emailUsed ? 'Searching and opening email is' : '',
+				otherOff.length === 0 ? ''
+					: onlyReadingOff ? `Reading ${list(otherOff)} is`
+					: `${capitalize(list(otherOff))} ${otherOff.join() === 'email' ? 'is' : 'are'}`,
 			]),
 		},
 		write: { on: capitalize(list(writeOn, ', and ')), off: offSentences(writeOff) },

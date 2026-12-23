@@ -57,7 +57,7 @@ describe("the text of each level says only what is on", () => {
       send: `Emails ${WAIT}`,
     }],
     ["contacts off", ["CONTACTS"], { read: "Search and read your email and calendars. Always on. Contacts are off for this account." }],
-    ["email off", ["EMAIL_READ"], { read: "Search and read your contacts and calendars. Always on. Reading email is off for this account." }],
+    ["email off", ["EMAIL_READ"], { read: "Search and read your contacts and calendars. Always on. Searching and opening email is off for this account." }],
     ["email off everywhere", ["EMAIL_READ", "DRAFT", "REPLY", "INBOX_MANAGE", "SEND"], {
       read: "Search and read your contacts and calendars. Always on. Email is off for this account.",
       write: "Add events to your calendars. Drafts are off for this account. Moving, deleting and organizing email is off for this account.",
@@ -67,7 +67,7 @@ describe("the text of each level says only what is on", () => {
       read: "Search and read your email. Always on. Reading contacts and calendars is off for this account.",
     }],
     ["nothing to read", ["EMAIL_READ", "CONTACTS", "CALENDAR_READ"], {
-      read: "See which functions it may use, your sign-in address and your role. Always on. Reading email, contacts and calendars is off for this account.",
+      read: "See which functions it may use, your sign-in address and your role. Always on. Searching and opening email is off for this account. Reading contacts and calendars is off for this account.",
     }],
     ["only calendar writes off", ["CALENDAR_WRITE"], {
       write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
