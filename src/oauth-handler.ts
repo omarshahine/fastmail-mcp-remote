@@ -215,7 +215,9 @@ export async function handleAuthorize(request: Request, env: Env, url: URL): Pro
 	if (!isAllowedRedirectUri(redirectUri, url.origin, env.ALLOWED_REDIRECT_HOSTS)) {
 		return new Response('Invalid redirect_uri', { status: 400 });
 	}
-	const clientJson = await env.OAUTH_KV.get(`client:${clientId}`);
+	const lookup = env.OAUTH_KV.get(`client:${clientId}`);
+	// The manual flow needs only the name, and its client_id can be longer than a KV key.
+	const clientJson = isOOBUri ? await lookup.catch(() => null) : await lookup;
 	const client = clientJson ? (JSON.parse(clientJson) as OAuthClientData) : null;
 	if (!isOOBUri) {
 		// Every redirecting client must be registered. The host allowlist is a
@@ -338,7 +340,7 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 	// Read this first: without it the screen cannot be right, and the sign-in is not used up yet.
 	const config = await getPermissionsConfig(env.OAUTH_KV);
 	if (isReadFailure(config)) {
-		return messagePage('Try again', 'The server could not read the settings of your account. Nothing was allowed. Wait a moment, then reload this page.', 503);
+		return messagePage('Try again', 'The server could not read the settings of your account. Nothing was allowed. Wait a moment, then reload this page.', 503, { keepOpener: true });
 	}
 	await env.OAUTH_KV.delete(stateKey);
 

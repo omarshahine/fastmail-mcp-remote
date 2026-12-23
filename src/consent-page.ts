@@ -102,8 +102,8 @@ ${body}
 	});
 }
 
-export function messagePage(title: string, text: string, status = 200): Response {
-	return page(title, `	<h1>${escapeHtml(title)}</h1>\n	<p class="soft">${escapeHtml(text)}</p>`, { status });
+export function messagePage(title: string, text: string, status = 200, options: { keepOpener?: boolean } = {}): Response {
+	return page(title, `	<h1>${escapeHtml(title)}</h1>\n	<p class="soft">${escapeHtml(text)}</p>`, { status, ...options });
 }
 
 /** Allow could not be checked. The access screen is not used up: this posts the same answer again. */

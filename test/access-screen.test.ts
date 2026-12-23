@@ -254,6 +254,17 @@ describe("answers", () => {
     expect(await screen(manual)).toContain("<bdi>Known App</bdi>");
   });
 
+  it("still starts the manual flow when the name of the app cannot be looked up", async () => {
+    const worker = await makeWorker();
+    const read = worker.kv.get.getMockImplementation()!;
+    worker.kv.get.mockImplementation(async (key, type) => {
+      if (new TextEncoder().encode(key).length > 512) throw new Error("KV GET failed: 414 UTF-8 encoded length exceeds key length limit of 512.");
+      return read(key, type);
+    });
+    const path = `/mcp/authorize?${new URLSearchParams({ client_id: "x".repeat(600), redirect_uri: "urn:ietf:wg:oauth:2.0:oob" })}`;
+    expect(await (await worker.browser().signIn(path)).text()).toContain("An app without a name");
+  });
+
   it("does not tell the client which other person signed in", async () => {
     const worker = await makeWorker();
     worker.access.email = "stranger@example.com";
@@ -270,8 +281,10 @@ describe("when the account config cannot be read for a moment", () => {
     const browser = worker.browser();
     const callback = worker.signedIn((await browser.open(await startPath(worker, flow))).headers.get("Location")!);
     const recover = failKv(worker, "config:permissions");
-    const html = await expectNothing(worker, await browser.open(callback), 503);
+    const answer = await browser.open(callback);
+    const html = await expectNothing(worker, answer, 503);
     expect(html).toContain("reload this page");
+    expect(answer.headers.get("Cross-Origin-Opener-Policy")).toBe("unsafe-none"); // a popup client must survive the reload
     expect(html).not.toContain("Not available");
     recover();
     expect(box(await (await browser.open(callback)).text(), "write")).not.toMatch(/disabled/);
