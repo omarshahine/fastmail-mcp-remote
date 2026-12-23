@@ -130,22 +130,22 @@ export function leavePage(target: string, title: string, text: string): Response
 	});
 }
 
-/** What a level means for one account: what is on, and a sentence about what is off. */
+/** What a level means for one account: what is on, and sentences about what is off. */
 export interface LevelText {
 	on: string;
 	off: string;
 }
 
-/** "email, contacts and calendars", or with commas inside the items: "draft replies, and add events". */
+/** "email, contacts and calendars", or with commas inside the items: "draft emails and replies, and add events". */
 function list(items: string[], and = ' and '): string {
 	return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')}${and}${items[items.length - 1]}`;
 }
 
 const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
-function offSentence(names: string[]): string {
-	if (names.length === 0) return '';
-	return `${capitalize(list(names))} ${names.length === 1 && names[0] === 'email' ? 'is' : 'are'} off for this account`;
+/** One sentence for each part that is off, for example "Drafts are". */
+function offSentences(parts: string[]): string {
+	return parts.filter(Boolean).map((part) => `${part} off for this account`).join('. ');
 }
 
 /**
@@ -162,21 +162,24 @@ export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessL
 		['calendars', can('list_calendars')],
 	];
 	const readOn = readable.filter(([, on]) => on).map(([name]) => name);
+	const readOff = readable.filter(([, on]) => !on).map(([name]) => name);
 
 	const drafts = can('create_draft');
 	const replies = can('reply_to_email');
 	const organize = can('move_email');
 	const events = can('create_calendar_event');
 	const writeOn = [
-		drafts && replies ? 'draft emails and replies' : replies ? 'draft replies' : drafts ? 'draft new emails' : '',
+		drafts && replies ? 'draft emails and replies' : replies ? 'draft replies and forwards' : drafts ? 'draft new emails' : '',
 		organize ? 'move, delete and organize your email' : '',
 		events ? 'add events to your calendars' : '',
 	].filter(Boolean);
 	const writeOff = [
-		!drafts && !replies ? 'drafts' : !drafts ? 'new drafts' : !replies ? 'reply drafts' : '',
-		organize ? '' : 'changes to email',
-		events ? '' : 'calendar events',
-	].filter(Boolean);
+		!drafts && !replies ? 'Drafts are'
+			: !drafts ? 'Creating new drafts and editing drafts is'
+			: !replies ? 'Reply and forward drafts are' : '',
+		organize ? '' : 'Moving, deleting and organizing email is',
+		events ? '' : 'Adding calendar events is',
+	];
 
 	const sendNew = can('send_email');
 	const sendReplies = can('reply_to_email', { sendImmediately: true });
@@ -184,15 +187,29 @@ export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessL
 	const invitations = events && sendNew
 		? '. Invitations to guests of calendar events (with Write) go out without your approval'
 		: '';
+	const sendNewOff = events
+		? 'Sending new emails and copies, and inviting guests to calendar events, is'
+		: 'Sending new emails and copies is';
+
+	// "Email is off" is true only when Write and Send have nothing for it either.
+	const usedElsewhere: Record<string, boolean> = {
+		email: drafts || replies || organize || sendNew,
+		calendars: events,
+	};
+	const onlyReadingOff = readOff.some((name) => usedElsewhere[name]);
 	return {
 		read: {
 			on: readOn.length ? `Search and read your ${list(readOn)}` : 'See which functions it may use',
-			off: offSentence(readable.filter(([, on]) => !on).map(([name]) => name)),
+			off: offSentences([
+				readOff.length === 0 ? ''
+					: onlyReadingOff ? `Reading ${list(readOff)} is`
+					: `${capitalize(list(readOff))} ${readOff.join() === 'email' ? 'is' : 'are'}`,
+			]),
 		},
-		write: { on: capitalize(list(writeOn, ', and ')), off: offSentence(writeOff) },
+		write: { on: capitalize(list(writeOn, ', and ')), off: offSentences(writeOff) },
 		send: {
 			on: describeEmailSending(env, sendNew, sendReplies) + invitations,
-			off: offSentence([...(sendNew ? [] : ['new emails and copies']), ...(sendReplies ? [] : ['replies and forwards'])]),
+			off: offSentences([sendNew ? '' : sendNewOff, sendReplies ? '' : 'Sending replies and forwards is']),
 		},
 	};
 }

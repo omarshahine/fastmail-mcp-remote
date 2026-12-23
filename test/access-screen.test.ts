@@ -53,32 +53,46 @@ describe("the text of each level says only what is on", () => {
     ["everything on", [], {}],
     ["contacts and calendars off", ["CONTACTS", "CALENDAR_READ", "CALENDAR_WRITE"], {
       read: "Search and read your email. Always on. Contacts and calendars are off for this account.",
-      write: "Draft emails and replies, and move, delete and organize your email. Calendar events are off for this account.",
+      write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
       send: `Emails ${WAIT}`,
     }],
     ["contacts off", ["CONTACTS"], { read: "Search and read your email and calendars. Always on. Contacts are off for this account." }],
-    ["email off", ["EMAIL_READ"], { read: "Search and read your contacts and calendars. Always on. Email is off for this account." }],
+    ["email off", ["EMAIL_READ"], { read: "Search and read your contacts and calendars. Always on. Reading email is off for this account." }],
+    ["email off everywhere", ["EMAIL_READ", "DRAFT", "REPLY", "INBOX_MANAGE", "SEND"], {
+      read: "Search and read your contacts and calendars. Always on. Email is off for this account.",
+      write: "Add events to your calendars. Drafts are off for this account. Moving, deleting and organizing email is off for this account.",
+      send: "Not available for this account.",
+    }],
+    ["calendars can be written but not read", ["CONTACTS", "CALENDAR_READ"], {
+      read: "Search and read your email. Always on. Reading contacts and calendars is off for this account.",
+    }],
     ["nothing to read", ["EMAIL_READ", "CONTACTS", "CALENDAR_READ"], {
-      read: "See which functions it may use. Always on. Email, contacts and calendars are off for this account.",
+      read: "See which functions it may use. Always on. Reading email, contacts and calendars is off for this account.",
     }],
     ["only calendar writes off", ["CALENDAR_WRITE"], {
-      write: "Draft emails and replies, and move, delete and organize your email. Calendar events are off for this account.",
+      write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
       send: `Emails ${WAIT}`,
     }],
     ["only calendar events to write", ["DRAFT", "REPLY", "INBOX_MANAGE"], {
-      write: "Add events to your calendars. Drafts and changes to email are off for this account.",
-      send: `New emails and copies ${WAIT}. ${INVITATIONS}. Replies and forwards are off for this account.`,
+      write: "Add events to your calendars. Drafts are off for this account. Moving, deleting and organizing email is off for this account.",
+      send: `New emails and copies ${WAIT}. ${INVITATIONS}. Sending replies and forwards is off for this account.`,
     }],
     ["new drafts off", ["DRAFT"], {
-      write: "Draft replies, move, delete and organize your email, and add events to your calendars. New drafts are off for this account.",
+      write: "Draft replies and forwards, move, delete and organize your email, and add events to your calendars. Creating new drafts and editing drafts is off for this account.",
     }],
     ["META off: not named, because its one tool reads nothing from the account", ["META"], {}],
     ["replies off", ["REPLY"], {
-      write: "Draft new emails, move, delete and organize your email, and add events to your calendars. Reply drafts are off for this account.",
-      send: `New emails and copies ${WAIT}. ${INVITATIONS}. Replies and forwards are off for this account.`,
+      write: "Draft new emails, move, delete and organize your email, and add events to your calendars. Reply and forward drafts are off for this account.",
+      send: `New emails and copies ${WAIT}. ${INVITATIONS}. Sending replies and forwards is off for this account.`,
     }],
     // A guest needs the right to send new email too, so there are no invitations here.
-    ["new email off", ["SEND"], { send: `Replies and forwards ${WAIT}. New emails and copies are off for this account.` }],
+    ["new email off", ["SEND"], {
+      send: `Replies and forwards ${WAIT}. Sending new emails and copies, and inviting guests to calendar events, is off for this account.`,
+    }],
+    ["new email and calendar events off", ["SEND", "CALENDAR_WRITE"], {
+      write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
+      send: `Replies and forwards ${WAIT}. Sending new emails and copies is off for this account.`,
+    }],
     ["all writing off", ["DRAFT", "REPLY", "INBOX_MANAGE", "CALENDAR_WRITE", "SEND"], {
       write: "Not available for this account.", send: "Not available for this account.",
     }],
@@ -93,7 +107,7 @@ describe("the text of each level says only what is on", () => {
     [{ INLINE_REPLY_APPROVAL: "trust-client" }, `Replies and forwards ${WAIT}.`],
   ])("also with %j when new email is off", async (vars, words) => {
     const { html } = await openScreen({ vars, disabled: ["SEND"] });
-    expect(about(html, "send")).toBe(`${words} New emails and copies are off for this account.`);
+    expect(about(html, "send")).toBe(`${words} Sending new emails and copies, and inviting guests to calendar events, is off for this account.`);
   });
 });
 
@@ -139,7 +153,7 @@ describe("the access screen", () => {
     expect(box(html, "send")).toMatch(/disabled/);
     expect(about(html, "send")).toBe("Not available for this account.");
     expect(box(html, "write")).not.toMatch(/disabled/);
-    expect(about(html, "write")).toBe("Draft emails and replies, and move, delete and organize your email. Calendar events are off for this account.");
+    expect(about(html, "write")).toBe("Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.");
     expect(await expectNothing(worker, await browser.post([...hidden, ["level", "send"], ALLOW]), 400)).toContain("does not have");
   });
 
