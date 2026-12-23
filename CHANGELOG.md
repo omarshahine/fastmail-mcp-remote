@@ -28,6 +28,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Action URLs, attachment links and send approvals stop working when the
   connection that made them is removed or loses the right. The send review page
   no longer opens then either.
+  When the rights cannot be read for a moment, nothing is used up and the answer
+  says to try again; the access screen does the same.
+- Attachment links made by the version before this one (5 minutes at most) stop
+  working with the upgrade.
 - `create_calendar_event` with `participants` also needs the Send level, and an
   account that has Send turned on.
 - The send review page labels Cc and Bcc, and says "Draft changed" when the draft

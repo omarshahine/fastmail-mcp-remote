@@ -5,7 +5,7 @@ vi.mock("@cloudflare/codemode", () => ({ DynamicWorkerExecutor: class {} }));
 import { cleanClientName } from "../src/consent-page";
 import { hashToken } from "../src/oauth-utils";
 import { _resetCache } from "../src/permissions";
-import { hiddenFields, leaveTarget, makeWorker, ORIGIN, OWNER, redeem, REDIRECT, type Worker } from "./helpers/worker";
+import { failKv, hiddenFields, leaveTarget, makeWorker, ORIGIN, OWNER, redeem, REDIRECT, type Worker } from "./helpers/worker";
 
 beforeEach(() => _resetCache());
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -239,6 +239,21 @@ describe("answers", () => {
     expect(done).toMatch(/id="authCode">[0-9a-f]{64}</);
   });
 
+  it("names an app on the manual code screen only when it registered that flow", async () => {
+    const worker = await makeWorker();
+    const manual = "urn:ietf:wg:oauth:2.0:oob";
+    const screen = async (redirect: string) => {
+      const clientId = await worker.register("Known App", redirect);
+      const path = `/mcp/authorize?${new URLSearchParams({ client_id: clientId, redirect_uri: manual })}`;
+      return (await worker.browser().signIn(path)).text();
+    };
+    const other = await screen(REDIRECT);
+    expect(other).toContain("A code is shown here");
+    expect(other).toContain("An app without a name");
+    expect(other).not.toContain("Known App");
+    expect(await screen(manual)).toContain("<bdi>Known App</bdi>");
+  });
+
   it("does not tell the client which other person signed in", async () => {
     const worker = await makeWorker();
     worker.access.email = "stranger@example.com";
@@ -246,6 +261,40 @@ describe("answers", () => {
     const target = new URL(response.headers.get("Location")!);
     expect(target.searchParams.get("error")).toBe("access_denied");
     expect(target.toString()).not.toContain("stranger");
+  });
+});
+
+describe("when the account config cannot be read for a moment", () => {
+  it.each(FLOWS)("keeps the sign-in, and shows the screen after a reload (%s)", async (flow) => {
+    const worker = await makeWorker();
+    const browser = worker.browser();
+    const callback = worker.signedIn((await browser.open(await startPath(worker, flow))).headers.get("Location")!);
+    const recover = failKv(worker, "config:permissions");
+    const html = await expectNothing(worker, await browser.open(callback), 503);
+    expect(html).toContain("reload this page");
+    expect(html).not.toContain("Not available");
+    recover();
+    expect(box(await (await browser.open(callback)).text(), "write")).not.toMatch(/disabled/);
+  });
+
+  it("keeps the answer, gives nothing, and Try again posts it once more", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    const recover = failKv(worker, "config:permissions");
+    const html = await expectNothing(worker, await browser.post([...hidden, ["level", "write"], ALLOW]), 503);
+    const fields = [...html.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)].map(([, name, value]): [string, string] => [name, value]);
+    expect(fields).toEqual([...hidden, ["level", "write"], ALLOW]);
+    expect(html).toContain(">Try again</button>");
+    recover();
+    const code = leaveTarget(await (await browser.post(fields)).text()).searchParams.get("code")!;
+    expect(await (await redeem(worker, hidden[1][1], code)).json()).toMatchObject({ access_levels: ["read", "write"] });
+    expect((await browser.post(fields)).status).toBe(400);
+  });
+
+  it("still takes Cancel", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    failKv(worker, "config:permissions");
+    const target = leaveTarget(await (await browser.post([...hidden, ["decision", "cancel"]])).text());
+    expect(target.searchParams.get("error")).toBe("access_denied");
   });
 });
 

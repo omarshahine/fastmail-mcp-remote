@@ -42,7 +42,7 @@ export async function authorizeApproval(env: Env, record: SendApprovalRecord): P
     record.toolName,
     record.toolName === "reply_to_email" || record.toolName === "forward_email" ? { sendImmediately: true } : undefined,
   );
-  if (result.temporary) throw new Error("The server could not read the rights of your account.");
+  if (result.temporary) throw new Error(result.error);
   return result;
 }
 

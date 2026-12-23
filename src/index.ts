@@ -352,27 +352,21 @@ app.get("/download/:token", async (c) => {
     filename: string;
     mimeType: string;
     size: number;
-    /** Absent on a link made before access levels existed (5 minutes at most). */
     owner?: GrantRef;
   };
-  let key = DOWNLOAD_PREFIX + token;
-  let tokenData = await c.env.OAUTH_KV.get<DownloadLink>(key, "json");
-  if (!tokenData) {
-    key = `download:${token}`; // made by the version before this one
-    tokenData = await c.env.OAUTH_KV.get<DownloadLink>(key, "json");
-  }
+  const key = DOWNLOAD_PREFIX + token;
+  const tokenData = await c.env.OAUTH_KV.get<DownloadLink>(key, "json");
 
-  if (!tokenData) {
+  // A link that names no connection cannot be checked, so it is not served.
+  if (!tokenData?.owner?.grantId) {
     return c.json({ error: "Invalid or expired download token" }, 404);
   }
 
-  // Delete token immediately (single-use)
-  await c.env.OAUTH_KV.delete(key);
+  const allowed = await authorizeLaterUse(c.env, tokenData.owner, "download_attachment");
+  if (!allowed.allowed) return c.json({ error: allowed.error }, allowed.temporary ? 503 : 403);
 
-  if (tokenData.owner) {
-    const allowed = await authorizeLaterUse(c.env, tokenData.owner, "download_attachment");
-    if (!allowed.allowed) return c.json({ error: allowed.error }, 403);
-  }
+  // Use up the token (single-use) only now, so that a failed check does not cost the link.
+  await c.env.OAUTH_KV.delete(key);
 
   // Fetch from Fastmail using the API token
   const response = await fetch(tokenData.downloadUrl, {
@@ -466,12 +460,11 @@ app.post("/api/action/:action/:emailId", async (c) => {
     return c.json({ ok: false, error: "Invalid or expired signature." }, { status: 403, headers: cors });
   }
 
-  // Single-use enforcement: consume the nonce (reject if already used)
+  // Single-use enforcement: reject if already used
   const nonce = await c.env.OAUTH_KV.get(nonceKey(sig));
   if (!nonce) {
     return c.json({ ok: false, error: "Action URL already used." }, { status: 409, headers: cors });
   }
-  await c.env.OAUTH_KV.delete(nonceKey(sig));
 
   // The URL can do no more than the connection that made it can do now. A bare
   // "1" is a URL made before access levels existed; those last 24 hours at most.
@@ -479,9 +472,14 @@ app.post("/api/action/:action/:emailId", async (c) => {
     const owner = JSON.parse(nonce) as GrantRef;
     for (const tool of ["generate_email_action_urls", action === "archive" ? "move_email" : "delete_email"]) {
       const allowed = await authorizeLaterUse(c.env, owner, tool);
-      if (!allowed.allowed) return c.json({ ok: false, error: allowed.error }, { status: 403, headers: cors });
+      if (!allowed.allowed) {
+        return c.json({ ok: false, error: allowed.error }, { status: allowed.temporary ? 503 : 403, headers: cors });
+      }
     }
   }
+
+  // Use up the nonce only now, so that a failed check does not cost the URL.
+  await c.env.OAUTH_KV.delete(nonceKey(sig));
 
   // Execute the action using a direct JmapClient (no Durable Object needed)
   try {

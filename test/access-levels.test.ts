@@ -11,9 +11,9 @@ import { hashToken } from "../src/oauth-utils";
 import { _resetCache, TOOL_CATEGORIES } from "../src/permissions";
 import { getSendApproval, type SendApprovalSnapshot } from "../src/send-approval";
 import { TOOL_ANNOTATIONS } from "../src/tool-annotations";
-import { requiredLevels, TOOL_LEVELS, type AccessLevel } from "../src/access-levels";
+import { authorizeTool, requiredLevels, TOOL_LEVELS, type AccessLevel } from "../src/access-levels";
 import {
-  callTool, connect, hiddenFields, makeWorker, ORIGIN, OWNER, readRpc, rpc, type Tokens, type Worker,
+  callTool, connect, failKv, hiddenFields, makeWorker, ORIGIN, OWNER, readRpc, rpc, type Tokens, type Worker,
 } from "./helpers/worker";
 
 const DRAFT: SendApprovalSnapshot = {
@@ -221,6 +221,26 @@ describe("rights of a connection", () => {
     expect(text(await callTool(worker, token, "reply_to_email", REPLY_NOW))).toMatch(/delegate accounts/);
   });
 
+  it("lists reply and forward only while some call can work", async () => {
+    const worker = await makeWorker();
+    const { access_token: token } = await connect(worker, ["send"]);
+    const listed = async () => (await listTools(worker, token)).filter((tool) => ["reply_to_email", "forward_email"].includes(tool));
+    expect(await listed()).toHaveLength(2);
+    worker.setAccount("delegate"); // may only draft, which needs Write
+    _resetCache();
+    expect(await listed()).toEqual([]);
+  });
+
+  it("says try again, and not that a right is missing, when the account config cannot be read", async () => {
+    const worker = await makeWorker();
+    const recover = failKv(worker, "config:permissions");
+    const grant = { userLogin: OWNER, levels: ["write" as const] };
+    const answer = await authorizeTool(worker.env, grant, "delete_email");
+    expect(answer).toEqual({ allowed: false, temporary: true, error: expect.stringContaining("Try again") });
+    recover();
+    expect(await authorizeTool(worker.env, grant, "delete_email")).toEqual({ allowed: true });
+  });
+
   it("gives no rights when stored levels are unreadable or do not match the session", async () => {
     const worker = await makeWorker();
     const tokens = await connect(worker, ["write"]);
@@ -379,6 +399,22 @@ describe("action URLs do no more than the grant that made them", () => {
     expect(mail.deleteEmail).not.toHaveBeenCalled();
   });
 
+  it.each(["config:permissions", "level_session:"])("stay usable when KV fails for a moment (%s)", async (prefix) => {
+    const worker = await makeWorker();
+    const urls = await make(worker, (await connect(worker, ["write"])).access_token);
+    const recover = failKv(worker, prefix);
+    for (const url of [urls.archiveUrl, urls.deleteUrl]) {
+      const answer = await worker.call(url, { method: "POST" });
+      expect(answer.status).toBe(503);
+      expect(await answer.json()).toEqual({ ok: false, error: expect.stringContaining("Try again") });
+    }
+    expect(mail.moveEmail).not.toHaveBeenCalled();
+    expect(mail.deleteEmail).not.toHaveBeenCalled();
+    recover();
+    for (const status of [200, 409]) expect((await worker.call(urls.deleteUrl, { method: "POST" })).status).toBe(status);
+    expect(mail.deleteEmail).toHaveBeenCalledOnce();
+  });
+
   it("never share a URL between two connections", async () => {
     const worker = await makeWorker();
     vi.useFakeTimers({ toFake: ["Date"], now: Date.now() }); // the same second
@@ -411,16 +447,30 @@ describe("attachment links do no more than the grant that made them", () => {
   const make = async (worker: Worker, token: string): Promise<string> =>
     JSON.parse(text(await callTool(worker, token, "download_attachment", { emailId: "email-1", attachmentId: "1" }))).downloadUrl;
 
-  it("has a name that an older version does not read, and still accepts a link from before", async () => {
+  it("has a name that an older version does not read, and must name its connection", async () => {
     const worker = await makeWorker();
     const url = await make(worker, (await connect(worker)).access_token);
     const keys = [...worker.kv.store.keys()].filter((key) => key.includes("download:"));
     expect(keys).toEqual([`level_download:${url.split("/").pop()}`]);
 
-    const { owner: _owner, ...old } = JSON.parse(worker.kv.store.get(keys[0])!);
-    worker.kv.store.set("download:old", JSON.stringify(old));
-    expect(await (await worker.call("/download/old")).text()).toBe("file");
-    expect((await worker.call("/download/old")).status).toBe(404);
+    const { owner, ...link } = JSON.parse(worker.kv.store.get(keys[0])!);
+    worker.kv.store.set("download:other", JSON.stringify(link)); // as the version before this one wrote it
+    worker.kv.store.set("level_download:other", JSON.stringify(link));
+    expect((await worker.call("/download/other")).status).toBe(404);
+    worker.kv.store.set("level_download:other", JSON.stringify({ ...link, owner: { userLogin: owner.userLogin } }));
+    expect((await worker.call("/download/other")).status).toBe(404);
+  });
+
+  it.each(["config:permissions", "level_session:"])("stays usable when KV fails for a moment (%s)", async (prefix) => {
+    const worker = await makeWorker();
+    const url = await make(worker, (await connect(worker)).access_token);
+    const recover = failKv(worker, prefix);
+    const answer = await worker.call(url);
+    expect(answer.status).toBe(503);
+    expect(await answer.json()).toEqual({ error: expect.stringContaining("Try again") });
+    recover();
+    expect(await (await worker.call(url)).text()).toBe("file");
+    expect((await worker.call(url)).status).toBe(404);
   });
 
   it("works with Read, once", async () => {
@@ -642,37 +692,27 @@ describe("send with approval", () => {
     }
   });
 
-  it("keeps the approval open when the account config cannot be read, and never sends", async () => {
+  it.each(["config:permissions", "level_session:"])("keeps the approval open when KV fails for a moment, and never sends (%s)", async (prefix) => {
     const worker = await makeWorker();
     const { question } = await askToSend(worker, (await connect(worker, ["send"])).access_token);
     const status = async () => (await getSendApproval(worker.env, question.params.url.split("/").pop()!))?.status;
-    const read = worker.kv.get.getMockImplementation()!;
-    const breakConfig = () => {
-      _resetCache();
-      worker.kv.get.mockImplementation(async (key, type) => {
-        if (key === "config:permissions") throw new Error("KV is down");
-        return read(key, type);
-      });
-    };
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    breakConfig();
+    let recover = failKv(worker, prefix);
     const failed = await review(worker, question.params.url);
     expect(failed.status).toBe(502);
     expect(failed.html).toContain("Review and try again");
     expect(failed.html).not.toContain("friend@example.com");
     expect(await status()).toBe("pending");
 
-    worker.kv.get.mockImplementation(read);
+    recover();
     const open = await review(worker, question.params.url);
-    breakConfig();
+    recover = failKv(worker, prefix);
     const answer = await open.answer("approve");
     expect(answer.status).toBe(502);
     expect(await answer.text()).toContain("Review and try again");
     expect(await status()).toBe("pending");
     expect(mail.submitDraft).not.toHaveBeenCalled();
 
-    worker.kv.get.mockImplementation(read);
+    recover();
     expect(await (await (await review(worker, question.params.url)).answer("approve")).text()).toContain("Email sent");
     expect(mail.submitDraft).toHaveBeenCalledOnce();
   });

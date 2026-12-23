@@ -58,10 +58,10 @@ import {
 	signOutThen,
 	startAccessSignIn,
 } from './access-signin';
-import { cleanClientName, consentPage, describeSending, leavePage, messagePage } from './consent-page';
+import { cleanClientName, consentPage, describeSending, leavePage, messagePage, tryAgainPage } from './consent-page';
 import { escapeHtml, generateNonce, htmlSecurityHeaders } from './html';
 import { readLimitedText } from './mcp-input';
-import { getPermissionsConfig, getUserConfig } from './permissions';
+import { getPermissionsConfig, getUserConfig, isReadFailure } from './permissions';
 
 /** Far more than the access form or a token request needs. */
 const MAX_FORM_BYTES = 64 * 1024;
@@ -240,7 +240,8 @@ export async function handleAuthorize(request: Request, env: Env, url: URL): Pro
 
 	return startFlow(request, env, url.origin, CLIENT_FLOW, {
 		client_id: clientId,
-		client_name: client?.client_name ?? null,
+		// The manual flow accepts any client_id. Show the name only for an app that registered this flow.
+		client_name: client && (!isOOBUri || client.redirect_uris.includes(redirectUri)) ? client.client_name : null,
 		redirect_uri: redirectUri,
 		client_state: clientState,
 		scope,
@@ -334,6 +335,11 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 	if (!(await canFinishSignIn(request, record))) {
 		return messagePage('Start again', 'This sign-in was started in another browser. Start again from your app.', 400);
 	}
+	// Read this first: without it the screen cannot be right, and the sign-in is not used up yet.
+	const config = await getPermissionsConfig(env.OAUTH_KV);
+	if (isReadFailure(config)) {
+		return messagePage('Try again', 'The server could not read the settings of your account. Nothing was allowed. Wait a moment, then reload this page.', 503);
+	}
 	await env.OAUTH_KV.delete(stateKey);
 
 	let identity: AccessIdTokenClaims;
@@ -347,7 +353,7 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 	}
 
 	const token = generateState();
-	const levels = await accountLevels(env, identity.email);
+	const levels = levelAvailability(getUserConfig(config, identity.email));
 	const consent: ConsentRecord = {
 		kind: 'consent',
 		client_id: record.client_id,
@@ -373,10 +379,6 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 		levels,
 		sendText: describeSending(env),
 	});
-}
-
-async function accountLevels(env: Env, userLogin: string) {
-	return levelAvailability(getUserConfig(await getPermissionsConfig(env.OAUTH_KV), userLogin));
 }
 
 const NOT_ALLOWED = { error: 'access_denied', error_description: 'This user is not allowed to use this server' };
@@ -458,12 +460,15 @@ export async function handleConsent(request: Request, env: Env, url: URL): Promi
 	if (!(await isSameBrowser(request, waiting.browser))) {
 		return refuse(403, 'This page belongs to another browser. Start again from your app.');
 	}
+	const choice = readChoice(form, waiting.client_id);
+	// The account may have changed while the page was open.
+	const config = await getPermissionsConfig(env.OAUTH_KV);
+	if (choice?.decision === 'allow' && isReadFailure(config)) return tryAgainPage([...form.entries()]);
 	// From here on the page is used up, whatever the answer is.
 	const consent = await consumeConsent(env, token);
 	if (!consent) {
 		return refuse(400, 'This page was already used or has expired. Start again from your app.');
 	}
-	const choice = readChoice(form, consent.client_id);
 	if (!choice) {
 		return refuse(400, 'The answer does not match the access page. Start again from your app.');
 	}
@@ -488,11 +493,10 @@ export async function handleConsent(request: Request, env: Env, url: URL): Promi
 			?? messagePage('Nothing was allowed', 'No access was given. You can close this page.');
 	}
 
-	// The account may have changed while the page was open.
 	if (!isUserAllowed(consent.user_login, env.ALLOWED_USERS || '')) {
 		return goBack(NOT_ALLOWED, 'Not connected') ?? refuse(403, NOT_ALLOWED.error_description);
 	}
-	const available = await accountLevels(env, consent.user_login);
+	const available = levelAvailability(getUserConfig(config, consent.user_login));
 	if (choice.picked.some((level) => available[level] === 'none')) {
 		return refuse(400, 'The answer asks for access that this account does not have. Start again from your app.');
 	}

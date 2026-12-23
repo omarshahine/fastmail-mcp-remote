@@ -128,6 +128,13 @@ function levelResult(grant: Pick<Grant, 'levels'>, toolName: string, args?: Reco
 	};
 }
 
+/** The answer when KV fails: no rights, but nothing is decided or used up because of it. */
+const RIGHTS_UNREADABLE: PermissionResult = {
+	allowed: false,
+	error: 'The server could not read the rights of your account or connection. Try again.',
+	temporary: true,
+};
+
 /** May this grant make this call now? Account config AND grant levels. */
 export async function authorizeTool(
 	env: Env,
@@ -138,7 +145,8 @@ export async function authorizeTool(
 	const config = await getPermissionsConfig(env.OAUTH_KV);
 	const userConfig = getUserConfig(config, grant.userLogin);
 	const account = isToolAllowed(userConfig, toolName, args);
-	if (!account.allowed) return isReadFailure(config) ? { ...account, temporary: true } : account;
+	if (isReadFailure(config)) return RIGHTS_UNREADABLE;
+	if (!account.allowed) return account;
 	// The account config has no rule for guests. A grant from before levels keeps its rights.
 	if (grant.levels && invitesGuests(toolName, args) && !isToolAllowed(userConfig, 'send_email').allowed) {
 		return {
@@ -149,15 +157,19 @@ export async function authorizeTool(
 	return levelResult(grant, toolName, args);
 }
 
-/** The tools to advertise to this grant. */
+/** The tools to advertise to this grant: those with at least one call that it may make. */
 export async function visibleToolsFor(
 	env: Env,
 	grant: Pick<Grant, 'userLogin' | 'levels'>,
 ): Promise<Set<string>> {
 	const config = await getPermissionsConfig(env.OAUTH_KV);
-	const visible = getVisibleTools(getUserConfig(config, grant.userLogin));
-	return new Set([...visible].filter((tool) =>
-		levelResult(grant, tool).allowed || (DRAFT_OR_SEND_TOOLS.has(tool) && levelResult(grant, tool, SEND_NOW).allowed),
+	const userConfig = getUserConfig(config, grant.userLogin);
+	return new Set([...getVisibleTools(userConfig)].filter((tool) =>
+		levelResult(grant, tool).allowed || (
+			DRAFT_OR_SEND_TOOLS.has(tool) &&
+			levelResult(grant, tool, SEND_NOW).allowed &&
+			isToolAllowed(userConfig, tool, SEND_NOW).allowed
+		),
 	));
 }
 
@@ -173,7 +185,8 @@ export interface GrantRef {
 
 /**
  * KV name of an attachment link. A version from before levels reads `download:`
- * and does not check the connection, so it must not find these.
+ * and does not check the connection, so it must not find these. Its own links
+ * name no connection and last 5 minutes, so this version does not read them.
  */
 export const DOWNLOAD_PREFIX = 'level_download:';
 
@@ -193,7 +206,13 @@ export async function authorizeLaterUse(
 	}
 	let levels: AccessLevel[] | undefined;
 	if (ref.grantId !== undefined) {
-		const session = await readSession(env.OAUTH_KV, ref.grantId);
+		let session: Awaited<ReturnType<typeof readSession>>;
+		try {
+			session = await readSession(env.OAUTH_KV, ref.grantId);
+		} catch (e) {
+			console.error(`[access] KV read of a connection failed: ${e}`);
+			return RIGHTS_UNREADABLE;
+		}
 		if (!session || session.user_login !== ref.userLogin) {
 			return { allowed: false, error: 'The connection that made this was removed.' };
 		}

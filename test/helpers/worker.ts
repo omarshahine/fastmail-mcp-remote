@@ -10,6 +10,7 @@ import { vi } from "vitest";
 import app from "../../src/index";
 import { OAuthCodeStore } from "../../src/oauth-code-store";
 import { generateCodeChallenge } from "../../src/oauth-utils";
+import { _resetCache } from "../../src/permissions";
 import { approvalNamespace, MemoryState } from "./approval-store";
 
 export const ORIGIN = "https://worker.example";
@@ -154,6 +155,18 @@ export async function makeWorker(options: { role?: "admin" | "delegate"; disable
 }
 
 export type Worker = Awaited<ReturnType<typeof makeWorker>>;
+
+/** A short KV failure for the keys that start with `prefix`. Returns the end of it. */
+export function failKv(worker: Worker, prefix: string): () => void {
+  const read = worker.kv.get.getMockImplementation()!;
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  _resetCache();
+  worker.kv.get.mockImplementation(async (key, type) => {
+    if (key.startsWith(prefix)) throw new Error("KV is down");
+    return read(key, type);
+  });
+  return () => { worker.kv.get.mockImplementation(read); log.mockRestore(); };
+}
 
 /** Keeps cookies and answers forms the way a browser does. */
 export class Browser {

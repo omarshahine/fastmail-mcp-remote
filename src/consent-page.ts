@@ -106,6 +106,16 @@ export function messagePage(title: string, text: string, status = 200): Response
 	return page(title, `	<h1>${escapeHtml(title)}</h1>\n	<p class="soft">${escapeHtml(text)}</p>`, { status });
 }
 
+/** Allow could not be checked. The access screen is not used up: this posts the same answer again. */
+export function tryAgainPage(answer: [string, string][]): Response {
+	return page('Try again', `	<h1>Nothing was allowed yet</h1>
+	<p class="soft">The server could not read the settings of your account. Wait a moment, then try again.</p>
+	<form method="post" action="/mcp/consent">
+${answer.map(([name, value]) => `		<input type="hidden" name="${escapeHtml(name)}" value="${escapeHtml(value)}">`).join('\n')}
+		<div class="buttons"><button class="allow" type="submit">Try again</button></div>
+	</form>`, { status: 503, form: true, keepOpener: true });
+}
+
 /**
  * Leave a form post for another address. This is a page and not a redirect,
  * because Chromium applies `form-action` to every redirect that follows a form
