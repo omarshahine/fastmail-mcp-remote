@@ -30,6 +30,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no longer opens then either.
   When the rights cannot be read for a moment, nothing is used up and the answer
   says to try again; the access screen does the same.
+- The send review page says how many minutes are left, not a time in UTC.
+- The access screen names what the account has turned off, and describes only the
+  rest.
 - Attachment links made by the version before this one (5 minutes at most) stop
   working with the upgrade.
 - `create_calendar_event` with `participants` also needs the Send level, and an

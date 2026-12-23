@@ -3,6 +3,7 @@
 import type { AccessLevel, LevelAvailability } from './access-levels';
 import { escapeHtml, htmlSecurityHeaders } from './html';
 import { inlineReplyApprovalEnabled } from './inline-approval';
+import { isToolAllowed, type UserConfig } from './permissions';
 import { getSendApprovalMode } from './send-approval';
 
 const MAX_CLIENT_NAME_LENGTH = 60;
@@ -129,46 +130,123 @@ export function leavePage(target: string, title: string, text: string): Response
 	});
 }
 
-/** What Send means on this server. It must stay true for every approval mode. */
-export function describeSending(env: Env): string {
-	return `${describeEmailSending(env)}. Invitations to guests of calendar events (with Write) go out without your approval`;
+/** What a level means for one account: what is on, and sentences about what is off. */
+export interface LevelText {
+	on: string;
+	off: string;
 }
 
-function describeEmailSending(env: Env): string {
+/** "email, contacts and calendars", or with commas inside the items: "draft emails and replies, and add events". */
+function list(items: string[], and = ' and '): string {
+	return items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')}${and}${items[items.length - 1]}`;
+}
+
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** One sentence for each part that is off, for example "Drafts are". */
+function offSentences(parts: string[]): string {
+	return parts.filter(Boolean).map((part) => `${part} off for this account`).join('. ');
+}
+
+/**
+ * The text of each row of the access screen. It names only what the account
+ * config really allows, and must stay true for every approval mode.
+ */
+export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessLevel, LevelText> {
+	const can = (tool: string, args?: Record<string, unknown>) => isToolAllowed(userConfig, tool, args).allowed;
+
+	// META is not a part here: its one tool reads no email, contacts or calendars. It gives the
+	// functions, the sign-in address and the role, which the row says when nothing else is on.
+	const readable: [string, boolean][] = [
+		['email', can('get_email')],
+		['contacts', can('list_contacts')],
+		['calendars', can('list_calendars')],
+	];
+	const readOn = readable.filter(([, on]) => on).map(([name]) => name);
+	const readOff = readable.filter(([, on]) => !on).map(([name]) => name);
+
+	const drafts = can('create_draft');
+	const replies = can('reply_to_email');
+	const organize = can('move_email');
+	const events = can('create_calendar_event');
+	const writeOn = [
+		drafts && replies ? 'draft emails and replies' : replies ? 'draft replies and forwards' : drafts ? 'draft new emails' : '',
+		organize ? 'move, delete and organize your email' : '',
+		events ? 'add events to your calendars' : '',
+	].filter(Boolean);
+	const writeOff = [
+		!drafts && !replies ? 'Drafts are'
+			: !drafts ? 'Creating new drafts and editing drafts is'
+			: !replies ? 'Creating reply and forward drafts is' : '',
+		organize ? '' : 'Moving, deleting and organizing email is',
+		events ? '' : 'Adding calendar events is',
+	];
+
+	const sendNew = can('send_email');
+	const sendReplies = can('reply_to_email', { sendImmediately: true });
+	// An event with guests needs the right to send new email too.
+	const invitations = events && sendNew
+		? '. Invitations to guests of calendar events (with Write) go out without your approval'
+		: '';
+	const sendNewOff = events
+		? 'Sending new emails and copies, and inviting guests to calendar events, is'
+		: 'Sending new emails and copies is';
+
+	// "Email is off" is true only when Write and Send have nothing for it either.
+	// Not "reading" for email: Send can still load the review of an email that it sends.
+	const emailUsed = readOff.includes('email') && (drafts || replies || organize || sendNew);
+	const otherOff = emailUsed ? readOff.filter((name) => name !== 'email') : readOff;
+	const onlyReadingOff = otherOff.includes('calendars') && events;
+	return {
+		read: {
+			on: readOn.length ? `Search and read your ${list(readOn)}` : 'See which functions it may use, your sign-in address and your role',
+			off: offSentences([
+				emailUsed ? 'Searching and opening email is' : '',
+				otherOff.length === 0 ? ''
+					: onlyReadingOff ? `Reading ${list(otherOff)} is`
+					: `${capitalize(list(otherOff))} ${otherOff.join() === 'email' ? 'is' : 'are'}`,
+			]),
+		},
+		write: { on: capitalize(list(writeOn, ', and ')), off: offSentences(writeOff) },
+		send: {
+			on: describeEmailSending(env, sendNew, sendReplies) + invitations,
+			off: offSentences([sendNew ? '' : sendNewOff, sendReplies ? '' : 'Sending replies and forwards is']),
+		},
+	};
+}
+
+function describeEmailSending(env: Env, sendNew: boolean, sendReplies: boolean): string {
+	const all = sendNew && sendReplies;
+	const emails = all ? 'emails' : sendNew ? 'new emails and copies' : 'replies and forwards';
+	const send = `Send ${all ? 'email' : emails} on your behalf`;
 	switch (getSendApprovalMode(env)) {
-		case 'required':
-			return inlineReplyApprovalEnabled(env)
-				? 'Emails wait for your approval on a web page that we open for you, but the app itself can approve replies to people you have emailed before'
-				: 'Emails wait for your approval on a web page that we open for you';
+		case 'required': {
+			const wait = `${capitalize(emails)} wait for your approval on a web page that we open for you`;
+			// The review card needs both rights.
+			return all && inlineReplyApprovalEnabled(env)
+				? `${wait}, but the app itself can approve replies to people you have emailed before`
+				: wait;
+		}
 		case 'client':
-			return 'Send email on your behalf. This server does not ask you first: the app decides if it asks';
+			return `${send}. This server does not ask you first: the app decides if it asks`;
 		case 'off':
-			return 'Send email on your behalf, without asking you first';
+			return `${send}, without asking you first`;
 	}
 }
 
-const LEVEL_TEXT: Record<'read' | 'write', { name: string; text: string }> = {
-	read: { name: 'Read', text: 'Search and read your email, contacts and calendars' },
-	write: {
-		name: 'Write',
-		text: 'Draft replies, move, delete and organize your email, and add events to your calendars',
-	},
-};
+const LEVEL_NAMES: Record<AccessLevel, string> = { read: 'Read', write: 'Write', send: 'Send' };
 
-function levelRow(level: AccessLevel, availability: LevelAvailability, sendText: string): string {
-	const { name, text } = level === 'send' ? { name: 'Send', text: sendText } : LEVEL_TEXT[level];
+function levelRow(level: AccessLevel, availability: LevelAvailability, text: LevelText): string {
 	const none = availability === 'none';
-	const state = none
-		? 'Not available for this account'
-		: [level === 'read' ? 'Always on' : '', availability === 'partial' ? 'Partly turned off for this account' : '']
-			.filter(Boolean).join('. ');
+	const about = none ? '' : text.on;
+	const state = none ? ['Not available for this account'] : [level === 'read' ? 'Always on' : '', text.off].filter(Boolean);
 	const attributes = level === 'read'
 		? `disabled${none ? '' : ' checked'}`
 		: `name="level" value="${level}"${none ? ' disabled' : ''}`;
 	return `			<div class="level${none ? ' off' : ''}">
 				<input type="checkbox" id="level-${level}" ${attributes} aria-describedby="about-${level}">
-				<label for="level-${level}">${name}</label>
-				<p id="about-${level}">${text}${state ? `. <span class="state">${state}.</span>` : ''}</p>
+				<label for="level-${level}">${LEVEL_NAMES[level]}</label>
+				<p id="about-${level}">${[about, state.length ? `<span class="state">${state.join('. ')}.</span>` : ''].filter(Boolean).join('. ')}</p>
 			</div>`;
 }
 
@@ -181,8 +259,7 @@ export function consentPage(options: {
 	userLogin: string;
 	token: string;
 	levels: Record<AccessLevel, LevelAvailability>;
-	/** From describeSending. */
-	sendText: string;
+	texts: Record<AccessLevel, LevelText>;
 }): Response {
 	const hidden = `<input type="hidden" name="request" value="${escapeHtml(options.token)}">
 		<input type="hidden" name="client" value="${escapeHtml(options.clientId)}">`;
@@ -202,9 +279,9 @@ export function consentPage(options: {
 		${hidden}
 		<fieldset>
 			<legend>What it may do</legend>
-${levelRow('read', options.levels.read, options.sendText)}
-${levelRow('write', options.levels.write, options.sendText)}
-${levelRow('send', options.levels.send, options.sendText)}
+${levelRow('read', options.levels.read, options.texts.read)}
+${levelRow('write', options.levels.write, options.texts.write)}
+${levelRow('send', options.levels.send, options.texts.send)}
 		</fieldset>
 		<p class="soft">It gets no other data from your account. If you connected this app before, that connection keeps its access until you remove it.</p>
 		<div class="buttons">

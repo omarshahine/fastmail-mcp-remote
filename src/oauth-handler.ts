@@ -58,7 +58,7 @@ import {
 	signOutThen,
 	startAccessSignIn,
 } from './access-signin';
-import { cleanClientName, consentPage, describeSending, leavePage, messagePage, tryAgainPage } from './consent-page';
+import { cleanClientName, consentPage, describeLevels, leavePage, messagePage, tryAgainPage } from './consent-page';
 import { escapeHtml, generateNonce, htmlSecurityHeaders } from './html';
 import { readLimitedText } from './mcp-input';
 import { getPermissionsConfig, getUserConfig, isReadFailure } from './permissions';
@@ -355,7 +355,8 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 	}
 
 	const token = generateState();
-	const levels = levelAvailability(getUserConfig(config, identity.email));
+	const userConfig = getUserConfig(config, identity.email);
+	const levels = levelAvailability(userConfig);
 	const consent: ConsentRecord = {
 		kind: 'consent',
 		client_id: record.client_id,
@@ -379,7 +380,7 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 		userLogin: consent.user_login,
 		token,
 		levels,
-		sendText: describeSending(env),
+		texts: describeLevels(env, userConfig),
 	});
 }
 
