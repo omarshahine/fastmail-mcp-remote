@@ -29,15 +29,21 @@ export type SendExecutionOutcome =
   | { kind: "error"; message: string; record?: SendApprovalRecord }
   | { kind: "uncertain"; message: string };
 
-/** May the connection that asked for this send still send, with its rights as they are now? */
-export function authorizeApproval(env: Env, record: SendApprovalRecord): Promise<PermissionResult> {
-  return authorizeLaterUse(
+/**
+ * May the connection that asked for this send still send, with its rights as
+ * they are now? Throws when that cannot be read: callers then neither send nor
+ * decline, so that the person can try again.
+ */
+export async function authorizeApproval(env: Env, record: SendApprovalRecord): Promise<PermissionResult> {
+  const result = await authorizeLaterUse(
     env,
     // The owner as the connection spells it. The approver's address may differ in case.
     { grantId: record.grantId, userLogin: record.userLogin },
     record.toolName,
     record.toolName === "reply_to_email" || record.toolName === "forward_email" ? { sendImmediately: true } : undefined,
   );
+  if (result.temporary) throw new Error("The server could not read the rights of your account.");
+  return result;
 }
 
 /** The draft exactly as it was when the approval was made, or null when it is not that any more. */

@@ -16,7 +16,7 @@ import {
   handleGetTokenCallback,
 } from "./oauth-handler";
 import { validateAccessToken } from "./oauth-utils";
-import { authorizeLaterUse, parseLevels, visibleToolsFor, type Grant, type GrantRef } from "./access-levels";
+import { authorizeLaterUse, DOWNLOAD_PREFIX, parseLevels, visibleToolsFor, type Grant, type GrantRef } from "./access-levels";
 import { verifyAction, nonceKey } from "./action-urls";
 import { FastmailAuth } from "./fastmail-auth";
 import { JmapClient } from "./jmap-client";
@@ -347,21 +347,27 @@ app.get("/download/:token", async (c) => {
   const token = c.req.param("token");
 
   // Look up token in KV
-  const tokenData = (await c.env.OAUTH_KV.get(`download:${token}`, "json")) as {
+  type DownloadLink = {
     downloadUrl: string;
     filename: string;
     mimeType: string;
     size: number;
     /** Absent on a link made before access levels existed (5 minutes at most). */
     owner?: GrantRef;
-  } | null;
+  };
+  let key = DOWNLOAD_PREFIX + token;
+  let tokenData = await c.env.OAUTH_KV.get<DownloadLink>(key, "json");
+  if (!tokenData) {
+    key = `download:${token}`; // made by the version before this one
+    tokenData = await c.env.OAUTH_KV.get<DownloadLink>(key, "json");
+  }
 
   if (!tokenData) {
     return c.json({ error: "Invalid or expired download token" }, 404);
   }
 
   // Delete token immediately (single-use)
-  await c.env.OAUTH_KV.delete(`download:${token}`);
+  await c.env.OAUTH_KV.delete(key);
 
   if (tokenData.owner) {
     const allowed = await authorizeLaterUse(c.env, tokenData.owner, "download_attachment");

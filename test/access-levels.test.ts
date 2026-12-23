@@ -411,6 +411,18 @@ describe("attachment links do no more than the grant that made them", () => {
   const make = async (worker: Worker, token: string): Promise<string> =>
     JSON.parse(text(await callTool(worker, token, "download_attachment", { emailId: "email-1", attachmentId: "1" }))).downloadUrl;
 
+  it("has a name that an older version does not read, and still accepts a link from before", async () => {
+    const worker = await makeWorker();
+    const url = await make(worker, (await connect(worker)).access_token);
+    const keys = [...worker.kv.store.keys()].filter((key) => key.includes("download:"));
+    expect(keys).toEqual([`level_download:${url.split("/").pop()}`]);
+
+    const { owner: _owner, ...old } = JSON.parse(worker.kv.store.get(keys[0])!);
+    worker.kv.store.set("download:old", JSON.stringify(old));
+    expect(await (await worker.call("/download/old")).text()).toBe("file");
+    expect((await worker.call("/download/old")).status).toBe(404);
+  });
+
   it("works with Read, once", async () => {
     const worker = await makeWorker();
     const url = await make(worker, (await connect(worker)).access_token);
@@ -630,6 +642,41 @@ describe("send with approval", () => {
     }
   });
 
+  it("keeps the approval open when the account config cannot be read, and never sends", async () => {
+    const worker = await makeWorker();
+    const { question } = await askToSend(worker, (await connect(worker, ["send"])).access_token);
+    const status = async () => (await getSendApproval(worker.env, question.params.url.split("/").pop()!))?.status;
+    const read = worker.kv.get.getMockImplementation()!;
+    const breakConfig = () => {
+      _resetCache();
+      worker.kv.get.mockImplementation(async (key, type) => {
+        if (key === "config:permissions") throw new Error("KV is down");
+        return read(key, type);
+      });
+    };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    breakConfig();
+    const failed = await review(worker, question.params.url);
+    expect(failed.status).toBe(502);
+    expect(failed.html).toContain("Review and try again");
+    expect(failed.html).not.toContain("friend@example.com");
+    expect(await status()).toBe("pending");
+
+    worker.kv.get.mockImplementation(read);
+    const open = await review(worker, question.params.url);
+    breakConfig();
+    const answer = await open.answer("approve");
+    expect(answer.status).toBe(502);
+    expect(await answer.text()).toContain("Review and try again");
+    expect(await status()).toBe("pending");
+    expect(mail.submitDraft).not.toHaveBeenCalled();
+
+    worker.kv.get.mockImplementation(read);
+    expect(await (await (await review(worker, question.params.url)).answer("approve")).text()).toContain("Email sent");
+    expect(mail.submitDraft).toHaveBeenCalledOnce();
+  });
+
   it("accepts the same person when Access spells the address with other capitals", async () => {
     const worker = await makeWorker();
     const { question } = await askToSend(worker, (await connect(worker, ["send"])).access_token);
@@ -710,6 +757,25 @@ describe("send with approval", () => {
     expect((await page.answer("approve", undefined, {})).status).toBe(403);
     expect(mail.submitDraft).not.toHaveBeenCalled();
     expect(await (await page.answer("approve")).text()).toContain("Email sent");
+  });
+});
+
+describe("the review card", () => {
+  it("does not show the draft when the account lost the right to that send", async () => {
+    const worker = await makeWorker();
+    const { access_token: token } = await connect(worker, ["write", "send"]);
+    const { question } = await askToSend(worker, token, "reply_to_email", REPLY_NOW);
+    const approvalId = question.params.url.split("/").pop()!;
+    const card = async () => callTool(worker, token, "ui_get_send_review", { approvalId }, true);
+    expect(JSON.stringify(await card())).toContain("friend@example.com");
+
+    worker.setAccount("admin", ["REPLY"]);
+    _resetCache();
+    mail.getDraftApprovalSnapshot.mockClear();
+    const { structuredContent, content } = await card();
+    expect(JSON.stringify([structuredContent, content])).not.toMatch(/friend@example\.com|Hello/);
+    expect(structuredContent).toMatchObject({ status: "pending", to: [], previewDocument: "", canApproveInline: false });
+    expect(mail.getDraftApprovalSnapshot).not.toHaveBeenCalled();
   });
 });
 

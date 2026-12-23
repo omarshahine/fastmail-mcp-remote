@@ -24,7 +24,7 @@ import { FastmailAuth } from "./fastmail-auth";
 import { allAttachments, JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
 import { ContactsCalendarClient } from "./contacts-calendar";
 import { getPermissionsConfig, getUserConfig, TOOL_CATEGORIES } from "./permissions";
-import { authorizeTool, visibleToolsFor, type Grant } from "./access-levels";
+import { authorizeTool, DOWNLOAD_PREFIX, visibleToolsFor, type Grant } from "./access-levels";
 import { markToolResult, markUntrustedText, isExternalDataTool, getDatamarkingPreamble } from "./prompt-guard";
 import { generateActionUrls } from "./action-urls";
 import { TOOL_ANNOTATIONS } from "./tool-annotations";
@@ -1658,7 +1658,7 @@ export function registerAllTools(
 
           const token = crypto.randomUUID();
           await ctx.env.OAUTH_KV.put(
-            `download:${token}`,
+            DOWNLOAD_PREFIX + token,
             JSON.stringify({
               downloadUrl: metadata.downloadUrl,
               filename,

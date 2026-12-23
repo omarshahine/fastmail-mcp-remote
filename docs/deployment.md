@@ -122,7 +122,7 @@ Check after the deploy, because only the live Access application can show it:
 **To go back:** `npx wrangler rollback`. The older version does not know levels, so connections with levels have KV names that it does not read:
 
 - It refuses them, at a use (401) and at a refresh (`invalid_grant`). They work again when the new version is back, or connect them again in the older version, which gives them the full rights of the account.
-- It also refuses codes, access screens and sign-ins that were open. Start those again.
+- It also refuses codes, access screens and sign-ins that were open, and attachment links. Start those again.
 - Connections from before access levels keep working in both versions.
 - Action links of the new version do not work in the older one. A send approval that is open can still be approved by you until it expires (10 minutes).
 

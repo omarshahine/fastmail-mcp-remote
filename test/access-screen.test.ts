@@ -166,11 +166,24 @@ describe("the client name", () => {
 
   it("limits the length by characters and shows the cleaned name", async () => {
     expect([...cleanClientName("😀".repeat(500))]).toHaveLength(61);
-    const { html } = await openScreen({}, `\u202E${"W".repeat(5000)}`);
+    const { html } = await openScreen({}, `\u202E${"W".repeat(900)}`);
     expect(html).toContain(`<bdi>${"W".repeat(60)}…</bdi>`);
     expect(html).not.toContain("\u202E");
     expect(html).not.toContain("W".repeat(61));
   });
+});
+
+it("refuses to register a name over 1000 characters", async () => {
+  const worker = await makeWorker();
+  const register = (client_name: unknown) =>
+    worker.call("/register", { method: "POST", body: JSON.stringify({ client_name, redirect_uris: [REDIRECT] }) });
+  for (const name of ["x".repeat(1001), { long: "x".repeat(1001) }]) {
+    const answer = await register(name);
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toEqual({ error: "invalid_client_metadata", error_description: "client_name is too long (at most 1000 characters)" });
+  }
+  expect([...worker.kv.store.keys()].filter((key) => key.startsWith("client:"))).toEqual([]);
+  expect((await register("x".repeat(1000))).status).toBe(201);
 });
 
 describe("answers", () => {

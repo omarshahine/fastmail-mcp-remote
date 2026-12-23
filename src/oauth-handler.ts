@@ -65,6 +65,8 @@ import { getPermissionsConfig, getUserConfig } from './permissions';
 
 /** Far more than the access form or a token request needs. */
 const MAX_FORM_BYTES = 64 * 1024;
+/** Real names are far shorter. A sign-in stores the name, and a huge one breaks that. */
+const MAX_CLIENT_NAME_LENGTH = 1000;
 
 // Issue a paired access token + refresh token and persist both in KV.
 // Refresh tokens have no KV TTL — they live until explicitly revoked.
@@ -787,6 +789,10 @@ export async function handleRegister(request: Request, env: Env): Promise<Respon
 
 	if (!body.client_name) {
 		return jsonError('invalid_request', 'Missing client_name', 400);
+	}
+	const name: unknown = body.client_name;
+	if ((typeof name === 'string' ? name : JSON.stringify(name)).length > MAX_CLIENT_NAME_LENGTH) {
+		return jsonError('invalid_client_metadata', `client_name is too long (at most ${MAX_CLIENT_NAME_LENGTH} characters)`, 400);
 	}
 
 	if (!body.redirect_uris || !Array.isArray(body.redirect_uris) || body.redirect_uris.length === 0) {

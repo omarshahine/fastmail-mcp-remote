@@ -23,6 +23,7 @@ On-demand reference for the OAuth flow, KV layout, Code Mode and Fastmail API li
 | `level_session:{hash}` | Session identity, scope, `levels` and `revoked` kill switch, shared by all access descendants. The key metadata has `client`, `levels`, `created_at` | None |
 | `token:{hash}`, `refresh_token:{hash}` | The same two records of a connection from before access levels, without `levels` | As above |
 | `refresh_token_usage:{hash}` | Latest access-token hash and refresh time (audit only) | 90 days |
+| `level_download:{token}` | One attachment link and the connection that made it | 5 min, one use |
 | `client:{id}` | Registered client info | 90 days |
 
 OAuth authorization codes live for one minute in the `AUTHORIZATION_CODES`

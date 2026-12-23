@@ -146,6 +146,15 @@ function declineOutcome(
 
 const DRAFT_CHANGED = '<h1>Draft changed</h1><p class="status">Nothing was sent from this page. The draft was changed, sent or deleted in Fastmail after this approval was created, or it is too large to review safely. Check it in Fastmail, then start the send again.</p>';
 
+/** Nothing was sent and the approval is still open: the review link starts again. */
+function tryAgainPage(approvalId: string, message: string): Response {
+  return page(
+    "Send not completed",
+    `<h1>Email not sent</h1><p class="status">${escapeHtml(message)}</p><p>Nothing was sent, so it is safe to try again. <a href="/approve/send/${encodeURIComponent(approvalId)}">Review and try again</a>.</p>`,
+    502,
+  );
+}
+
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "Unknown size";
   if (bytes < 1024) return `${bytes} B`;
@@ -256,6 +265,8 @@ export async function handleSendApprovalCallback(env: Env, request: Request, url
   }
   await env.OAUTH_KV.delete(`send-approval-auth:${state}`);
 
+  // Set once the person is known and the approval is open.
+  let reviewing = false;
   try {
     if (!env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) throw new Error("Cloudflare Access is not configured");
     const identity = await finishAccessSignIn(env, { callbackUrl: `${url.origin}/mcp/callback`, code, proof: stateData });
@@ -266,6 +277,7 @@ export async function handleSendApprovalCallback(env: Env, request: Request, url
     if (!record) throw new Error("Approval no longer exists");
     const terminal = terminalPage(record);
     if (terminal) return terminal;
+    reviewing = true;
 
     // Do not show the email when its connection may no longer send it.
     const allowed = await authorizeApproval(env, record);
@@ -295,6 +307,7 @@ export async function handleSendApprovalCallback(env: Env, request: Request, url
     return renderSendApprovalReview(record, formToken, snapshot);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (reviewing) return tryAgainPage(stateData.approvalId, message);
     return page("Approval failed", `<h1>Approval failed</h1><p>${escapeHtml(message)}</p>`, 403);
   }
 }
@@ -355,11 +368,7 @@ export async function handleSendApprovalDecision(env: Env, request: Request, app
       // and the review link starts a fresh, guarded attempt.
       const final = outcome.record ? terminalPage(outcome.record) : null;
       if (final) return final;
-      return page(
-        "Send not completed",
-        `<h1>Email not sent</h1><p class="status">${escapeHtml(outcome.message)}</p><p>Nothing was sent, so it is safe to try again. <a href="/approve/send/${encodeURIComponent(approvalId)}">Review and try again</a>.</p>`,
-        502,
-      );
+      return tryAgainPage(approvalId, outcome.message);
     }
     case "uncertain":
       return page("Send status uncertain", `<h1>Send status needs checking</h1><p class="status">${escapeHtml(outcome.message)}</p><p>For safety, this approval cannot be retried. Check Fastmail Sent and Drafts before starting another send.</p>`, 502);

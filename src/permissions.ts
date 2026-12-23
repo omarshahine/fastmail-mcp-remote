@@ -152,6 +152,11 @@ const READ_FAILURE_CONFIG: PermissionsConfig = {
 	default_disabled_categories: [...new Set(Object.values(TOOL_CATEGORIES))],
 };
 
+/** True when the config could not be read: a denial from it says nothing about the real policy. */
+export function isReadFailure(config: PermissionsConfig): boolean {
+	return config === READ_FAILURE_CONFIG;
+}
+
 /** Load permissions config from KV with 5-minute module-level cache. */
 export async function getPermissionsConfig(kv: KVNamespace): Promise<PermissionsConfig> {
 	const now = Date.now();
@@ -205,6 +210,8 @@ export function getUserConfig(config: PermissionsConfig, email: string): UserCon
 export interface PermissionResult {
 	allowed: boolean;
 	error?: string;
+	/** Denied only because the account config could not be read. Another try can succeed. */
+	temporary?: true;
 }
 
 /**

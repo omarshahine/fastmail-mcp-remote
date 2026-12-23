@@ -15,6 +15,7 @@ import {
 	getPermissionsConfig,
 	getUserConfig,
 	getVisibleTools,
+	isReadFailure,
 	isToolAllowed,
 	type PermissionResult,
 	type UserConfig,
@@ -137,7 +138,7 @@ export async function authorizeTool(
 	const config = await getPermissionsConfig(env.OAUTH_KV);
 	const userConfig = getUserConfig(config, grant.userLogin);
 	const account = isToolAllowed(userConfig, toolName, args);
-	if (!account.allowed) return account;
+	if (!account.allowed) return isReadFailure(config) ? { ...account, temporary: true } : account;
 	// The account config has no rule for guests. A grant from before levels keeps its rights.
 	if (grant.levels && invitesGuests(toolName, args) && !isToolAllowed(userConfig, 'send_email').allowed) {
 		return {
@@ -169,6 +170,12 @@ export interface GrantRef {
 	grantId?: string;
 	userLogin: string;
 }
+
+/**
+ * KV name of an attachment link. A version from before levels reads `download:`
+ * and does not check the connection, so it must not find these.
+ */
+export const DOWNLOAD_PREFIX = 'level_download:';
 
 /**
  * May the grant that made this link or approval still do this? Read from the

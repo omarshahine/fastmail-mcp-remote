@@ -32,6 +32,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   account that has Send turned on.
 - The send review page labels Cc and Bcc, and says "Draft changed" when the draft
   was edited, sent or deleted, also when Fastmail gave it a new id.
+- `/register` refuses a `client_name` over 1000 characters.
 
 ### Removed
 - The `FastmailMCP` session Durable Object, its `MCP_OBJECT` binding and the
