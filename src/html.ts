@@ -7,14 +7,17 @@
 //    even a hypothetical injection has no network path to exfiltrate the token
 //  - scripts run only under a per-response nonce (no 'unsafe-inline'), and not
 //    at all without one
+//  - `keepOpener` lets a client that opened the sign-in in a popup keep its link to
+//    that window. The sign-in routes cut it on every other page
 //  - forms are off unless the page has one, and then post only to this site
-export function htmlSecurityHeaders(options: { scriptNonce?: string; form?: boolean } = {}): Record<string, string> {
+export function htmlSecurityHeaders(options: { scriptNonce?: string; form?: boolean; keepOpener?: boolean } = {}): Record<string, string> {
 	return {
 		'Content-Type': 'text/html; charset=utf-8',
 		'Cache-Control': 'no-store',
 		'Referrer-Policy': 'no-referrer',
 		'X-Content-Type-Options': 'nosniff',
 		'X-Frame-Options': 'DENY',
+		...(options.keepOpener && { 'Cross-Origin-Opener-Policy': 'unsafe-none' }),
 		'Content-Security-Policy': [
 			"default-src 'none'",
 			"style-src 'unsafe-inline'",

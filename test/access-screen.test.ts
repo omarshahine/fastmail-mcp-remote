@@ -46,8 +46,8 @@ describe("the access screen", () => {
     for (const words of [
       "Search and read your email, contacts and calendars",
       "Draft replies, move, delete and organize your email, and add events to your calendars",
-      "Send email after you approve each one on a web page that we open for you", "It gets no other data", "that connection keeps its access until you remove it",
-      "add guests to a calendar event, and they can get an invitation", ">Switch user<", ">Allow<", ">Cancel<",
+      "Emails wait for your approval on a web page that we open for you. Invitations to guests of calendar events (with Write) go out without your approval", "It gets no other data", "that connection keeps its access until you remove it",
+      ">Switch user<", ">Allow<", ">Cancel<",
     ]) expect(html).toContain(words);
     expect(box(html, "read")).toMatch(/disabled checked/);
     for (const level of ["write", "send"]) expect(box(html, level)).not.toMatch(/checked|disabled/);
@@ -56,9 +56,9 @@ describe("the access screen", () => {
   it.each([
     [{ SEND_APPROVAL_MODE: "off" }, "Send email on your behalf, without asking you first"],
     [{ SEND_APPROVAL_MODE: "client" }, "This server does not ask you first: the app decides if it asks"],
-    [{ SEND_APPROVAL_MODE: "typo" }, "Send email after you approve each one on a web page that we open for you"],
-    [{ INLINE_REPLY_APPROVAL: "on" }, "Send email after you approve each one on a web page that we open for you"],
-    [{ INLINE_REPLY_APPROVAL: "trust-client" }, "The app itself can approve replies to people you have emailed before"],
+    [{ SEND_APPROVAL_MODE: "typo" }, "Emails wait for your approval on a web page that we open for you"],
+    [{ INLINE_REPLY_APPROVAL: "on" }, "Emails wait for your approval on a web page that we open for you"],
+    [{ INLINE_REPLY_APPROVAL: "trust-client" }, "the app itself can approve replies to people you have emailed before"],
   ])("says what Send means with %j", async (vars, words) => {
     expect((await openScreen({ vars })).html).toContain(words);
   });
@@ -76,7 +76,7 @@ describe("the access screen", () => {
   it("shows a level that the account does not have, and refuses it when posted anyway", async () => {
     const { worker, browser, html, hidden } = await openScreen({ role: "delegate" });
     expect(box(html, "send")).toMatch(/disabled/);
-    expect(html).toContain("Send email after you approve each one");
+    expect(html).toContain("Emails wait for your approval");
     expect(html).toContain("Not available for this account");
     expect(box(html, "write")).not.toMatch(/disabled/);
     expect(html).toContain("Partly turned off for this account"); // delegates cannot write calendars
@@ -95,6 +95,32 @@ describe("the access screen", () => {
 
     const nothing = await openScreen({ disabled });
     expect(await expectNothing(nothing.worker, await nothing.browser.post([...nothing.hidden, ALLOW]), 400)).toContain("No access was picked");
+  });
+
+  it("does not add Read that the screen did not offer, when the account gets it later", async () => {
+    const { worker, browser, hidden } = await openScreen({ disabled: ["EMAIL_READ", "CONTACTS", "CALENDAR_READ", "META"] });
+    worker.setAccount("admin");
+    _resetCache();
+    const code = leaveTarget(await (await browser.post([...hidden, ["level", "write"], ALLOW])).text()).searchParams.get("code")!;
+    expect(await (await redeem(worker, hidden[1][1], code)).json()).toMatchObject({ access_levels: ["write"] });
+  });
+
+  it.each([true, false])("refuses a form over the limit without using up the page (Content-Length: %s)", async (declared) => {
+    const { worker, browser, hidden } = await openScreen();
+    const big = new URLSearchParams([...hidden, ["decision", "allow"], ["pad", "x".repeat(70_000)]]).toString();
+    // Without a length the bytes have to be counted.
+    const body = declared ? big : new Blob([big]).stream();
+    const answer = await browser.open("/mcp/consent", {
+      method: "POST", body, duplex: "half",
+      headers: { "Content-Type": "application/x-www-form-urlencoded", "Sec-Fetch-Site": "same-origin", ...(declared ? { "Content-Length": String(big.length) } : {}) },
+    } as RequestInit);
+    await expectNothing(worker, answer, 413);
+    for (const type of ["application/x-www-form-urlencoded", "application/json"]) {
+      const token = await worker.call("/mcp/token", { method: "POST", headers: { "Content-Type": type }, body: big });
+      expect(token.status).toBe(413);
+      expect(await token.json()).toMatchObject({ error: "invalid_request" });
+    }
+    expect(leaveTarget(await (await browser.post([...hidden, ALLOW])).text()).searchParams.has("code")).toBe(true);
   });
 
   it("checks the account again when the answer arrives", async () => {
@@ -369,23 +395,30 @@ describe("sign-in stays in the browser that started it", () => {
 });
 
 it("every answer of the sign-in stays private", async () => {
-  const { worker, browser, hidden, response } = await openScreen();
-  const failing = await makeWorker();
-  failing.kv.get.mockRejectedValue(new Error("KV is down"));
+  const { worker, browser, clientId, hidden, response } = await openScreen();
+  const answer = async (decision: string) =>
+    browser.post([...hiddenFields(await (await browser.signIn(await worker.authorizePath(clientId))).text()), ["decision", decision]]);
   const pages: [string, Response][] = [
     ["screen", response],
     ["allow", await browser.post([...hidden, ALLOW])],
+    ["cancel", await answer("cancel")],
+    ["switch", await answer("switch")],
     ["replay", await browser.post([...hidden, ALLOW])],
     ["forbidden", await browser.post([...hidden, ALLOW], {})],
     ["get-token screen", await browser.signIn("/get-token")],
+    ["token page", await browser.signIn("/get-token").then(async (r) => browser.post([...hiddenFields(await r.text()), ALLOW]))],
     ["Access error", await browser.open("/mcp/callback?error=access_denied")],
     ["no code", await browser.open("/get-token/callback")],
     ["bad authorize", await browser.open("/mcp/authorize")],
     ["unknown approval", await browser.open("/approve/send/none")],
-    ["crash", await failing.call("/mcp/callback?code=c&state=s")],
   ];
+  const failing = await makeWorker();
+  failing.kv.get.mockRejectedValue(new Error("KV is down"));
+  pages.push(["crash", await failing.call("/mcp/callback?code=c&state=s")]);
   for (const [name, page] of pages) {
-    expect(page.headers.get("Cross-Origin-Opener-Policy"), name).toBe("same-origin");
+    // A client that opened the sign-in in a popup needs its link on the way back.
+    const popup = ["screen", "allow", "cancel", "switch", "get-token screen"].includes(name);
+    expect(page.headers.get("Cross-Origin-Opener-Policy"), name).toBe(popup ? "unsafe-none" : "same-origin");
     expect(page.headers.get("X-Frame-Options"), name).toBe("DENY");
     expect(page.headers.get("Content-Security-Policy"), name).toContain("frame-ancestors 'none'");
   }

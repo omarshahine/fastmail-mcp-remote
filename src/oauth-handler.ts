@@ -60,7 +60,11 @@ import {
 } from './access-signin';
 import { cleanClientName, consentPage, describeSending, leavePage, messagePage } from './consent-page';
 import { escapeHtml, generateNonce, htmlSecurityHeaders } from './html';
+import { readLimitedText } from './mcp-input';
 import { getPermissionsConfig, getUserConfig } from './permissions';
+
+/** Far more than the access form or a token request needs. */
+const MAX_FORM_BYTES = 64 * 1024;
 
 // Issue a paired access token + refresh token and persist both in KV.
 // Refresh tokens have no KV TTL — they live until explicitly revoked.
@@ -244,13 +248,15 @@ export async function handleAuthorize(request: Request, env: Env, url: URL): Pro
 }
 
 // The two ways in. Each has its own callback, registered in the Access app, and
-// its own state records, so an answer for one cannot finish the other.
+// its own state records, so an answer for one cannot finish the other. A version
+// from before levels reads `state:` and `direct-token-state:`, and would finish
+// the sign-in without the access screen, so these names are different.
 interface Flow {
 	statePrefix: string;
 	callbackPath: string;
 }
-const CLIENT_FLOW: Flow = { statePrefix: 'state:', callbackPath: '/mcp/callback' };
-const DIRECT_FLOW: Flow = { statePrefix: 'direct-token-state:', callbackPath: '/get-token/callback' };
+const CLIENT_FLOW: Flow = { statePrefix: 'level_state:', callbackPath: '/mcp/callback' };
+const DIRECT_FLOW: Flow = { statePrefix: 'level_direct_state:', callbackPath: '/get-token/callback' };
 
 const DIRECT_REQUEST: AccessRequest = {
 	client_id: 'direct-token',
@@ -339,6 +345,7 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 	}
 
 	const token = generateState();
+	const levels = await accountLevels(env, identity.email);
 	const consent: ConsentRecord = {
 		kind: 'consent',
 		client_id: record.client_id,
@@ -351,6 +358,7 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 		user_id: identity.sub,
 		user_login: identity.email,
 		browser: record.browser,
+		read_offered: levels.read !== 'none',
 		expires_at: getExpiresAt(CONSENT_TTL_SECONDS),
 	};
 	await createConsent(env, token, consent);
@@ -360,7 +368,7 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 		destination: describeDestination(consent.redirect_uri),
 		userLogin: consent.user_login,
 		token,
-		levels: await accountLevels(env, consent.user_login),
+		levels,
 		sendText: describeSending(env),
 	});
 }
@@ -412,10 +420,9 @@ interface Choice {
 }
 
 /** Read the form strictly. A field, value or repeat that the screen never sends is a refusal. */
-function readChoice(form: FormData, clientId: string): Choice | null {
+function readChoice(form: URLSearchParams, clientId: string): Choice | null {
 	const picked = new Set<string>();
 	for (const [name, value] of form.entries()) {
-		if (typeof value !== 'string') return null;
 		if (name === 'level') {
 			if ((value !== 'write' && value !== 'send') || picked.has(value)) return null;
 			picked.add(value);
@@ -438,8 +445,10 @@ export async function handleConsent(request: Request, env: Env, url: URL): Promi
 	if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/x-www-form-urlencoded')) {
 		return refuse(415, 'The answer has the wrong format.');
 	}
-	const form = await request.formData();
-	const token = String(form.get('request') ?? '');
+	const body = await readLimitedText(request, MAX_FORM_BYTES);
+	if (body === null) return refuse(413, 'The answer is too large.');
+	const form = new URLSearchParams(body);
+	const token = form.get('request') ?? '';
 	const waiting = await inspectConsent(env, token);
 	if (!waiting) {
 		return refuse(400, 'This page was already used or has expired. Start again from your app.');
@@ -485,9 +494,9 @@ export async function handleConsent(request: Request, env: Env, url: URL): Promi
 	if (choice.picked.some((level) => available[level] === 'none')) {
 		return refuse(400, 'The answer asks for access that this account does not have. Start again from your app.');
 	}
-	// Read is always on, but only where the account has it.
+	// Read is always on, but only when the screen offered it and the account still has it.
 	const levels = ACCESS_LEVELS.filter((level) =>
-		choice.picked.includes(level) || (level === 'read' && available.read !== 'none'));
+		choice.picked.includes(level) || (level === 'read' && consent.read_offered && available.read !== 'none'));
 	if (levels.length === 0) {
 		return refuse(400, 'No access was picked that this account has. Start again from your app.');
 	}
@@ -538,10 +547,12 @@ export async function handleToken(request: Request, env: Env, defer?: DeferWork)
 
 	// Parse request body (support both JSON and form-urlencoded)
 	const contentType = request.headers.get('Content-Type') || '';
+	const text = await readLimitedText(request, MAX_FORM_BYTES);
+	if (text === null) return jsonError('invalid_request', 'Request body is too large', 413);
 	if (contentType.includes('application/json')) {
-		body = await request.json();
+		body = JSON.parse(text);
 	} else if (contentType.includes('application/x-www-form-urlencoded')) {
-		const formData = await request.formData();
+		const formData = new URLSearchParams(text);
 		body = {
 			grant_type: formData.get('grant_type') as string,
 			code: formData.get('code') as string,

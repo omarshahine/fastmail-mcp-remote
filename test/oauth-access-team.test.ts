@@ -141,7 +141,7 @@ describe('callbacks use only the configured Access team', async () => {
 
 	it('handleCallback exchanges the code with the configured team, not the stored one', async () => {
 		const fetchMock = stubAccessFetch();
-		const kv = makeKv({ 'state:s1': JSON.stringify(legacyState) });
+		const kv = makeKv({ 'level_state:s1': JSON.stringify(legacyState) });
 		const url = new URL('https://worker.example/mcp/callback?code=abc&state=s1');
 
 		await handleCallback(fromBrowser(url), makeEnv(kv), url);
@@ -151,7 +151,7 @@ describe('callbacks use only the configured Access team', async () => {
 
 	it('handleCallback sends nothing when ACCESS_TEAM_NAME is unset', async () => {
 		const fetchMock = stubAccessFetch();
-		const kv = makeKv({ 'state:s1': JSON.stringify(legacyState) });
+		const kv = makeKv({ 'level_state:s1': JSON.stringify(legacyState) });
 		const url = new URL('https://worker.example/mcp/callback?code=abc&state=s1');
 
 		const response = await handleCallback(fromBrowser(url), makeEnv(kv, null), url);
@@ -164,7 +164,7 @@ describe('callbacks use only the configured Access team', async () => {
 
 	it('handleGetTokenCallback exchanges the code with the configured team, not the stored one', async () => {
 		const fetchMock = stubAccessFetch();
-		const kv = makeKv({ 'direct-token-state:s2': JSON.stringify({ team_name: 'attacker', redirect_uri: null, expires_at: legacyState.expires_at, ...proof }) });
+		const kv = makeKv({ 'level_direct_state:s2': JSON.stringify({ team_name: 'attacker', redirect_uri: null, expires_at: legacyState.expires_at, ...proof }) });
 		const url = new URL('https://worker.example/get-token/callback?code=abc&state=s2');
 
 		await handleGetTokenCallback(fromBrowser(url), makeEnv(kv), url);
@@ -174,7 +174,7 @@ describe('callbacks use only the configured Access team', async () => {
 
 	it('handleGetTokenCallback sends nothing when ACCESS_TEAM_NAME is unset', async () => {
 		const fetchMock = stubAccessFetch();
-		const kv = makeKv({ 'direct-token-state:s2': JSON.stringify({ team_name: 'attacker', redirect_uri: null, expires_at: legacyState.expires_at, ...proof }) });
+		const kv = makeKv({ 'level_direct_state:s2': JSON.stringify({ team_name: 'attacker', redirect_uri: null, expires_at: legacyState.expires_at, ...proof }) });
 		const url = new URL('https://worker.example/get-token/callback?code=abc&state=s2');
 
 		const response = await handleGetTokenCallback(fromBrowser(url), makeEnv(kv, null), url);
@@ -217,7 +217,7 @@ describe('default OAuth scope', () => {
 		const kv = makeKv();
 		const res = await handleAuthorize(new Request(url), makeEnv(kv), url);
 		expect(res.status).toBeLessThan(400);
-		const entry = [...kv.store.entries()].find(([k]) => k.startsWith('state:'));
+		const entry = [...kv.store.entries()].find(([k]) => k.startsWith('level_state:'));
 		expect(entry, 'authorize must store its state').toBeDefined();
 		return JSON.parse(entry![1]).scope;
 	}

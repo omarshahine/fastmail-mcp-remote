@@ -184,6 +184,21 @@ describe("rights of a connection", () => {
     }
   });
 
+  it("does not invite guests when the account has Send turned off, except on a connection without levels", async () => {
+    const worker = await makeWorker();
+    const tokens = await connect(worker, ["write", "send"]);
+    worker.setAccount("admin", ["SEND"]);
+    _resetCache();
+    const event = { calendarId: "c", title: "Lunch", start: "2027-01-01T12:00:00Z", end: "2027-01-01T13:00:00Z" };
+    const guests = { ...event, participants: [{ email: "friend@example.com" }] };
+    expect(text(await callTool(worker, tokens.access_token, "create_calendar_event", guests))).toMatch(/turned off for your account/);
+    expect(mail.createCalendarEvent).not.toHaveBeenCalled();
+    expect(text(await callTool(worker, tokens.access_token, "create_calendar_event", event))).toContain("created");
+    await removeLevels(worker, tokens);
+    expect(text(await callTool(worker, tokens.access_token, "create_calendar_event", guests))).toContain("created");
+    expect(mail.createCalendarEvent).toHaveBeenCalledTimes(2);
+  });
+
   it("reports the levels to the client", async () => {
     const worker = await makeWorker();
     const { access_token: token } = await connect(worker);
@@ -242,6 +257,27 @@ describe("grants over time", () => {
     expect(keys.filter((key) => key.startsWith("level_session:"))).toHaveLength(1);
     expect(names.length).toBeGreaterThan(0);
     for (const name of names) expect(name).toMatch(/^(level_code|consent):/);
+  });
+
+  // The older version finds an object by any name that a client sends as its
+  // code, but reads only "code" in it. It finishes only `state:` sign-ins.
+  it("keeps open codes, screens and sign-ins out of reach of an older version", async () => {
+    const worker = await makeWorker();
+    const browser = worker.browser();
+    const clientId = await worker.register();
+    await browser.open("/get-token");
+    await browser.open(await worker.authorizePath(clientId));
+    const screens = [];
+    for (let i = 0; i < 2; i++) screens.push(await (await browser.signIn(await worker.authorizePath(clientId))).text());
+    await browser.post([...hiddenFields(screens[0]), ["decision", "allow"]]);
+
+    const { states } = worker.env.AUTHORIZATION_CODES as unknown as { states: Map<string, { storage: { values: Map<string, unknown> } }> };
+    const waiting = [...states].filter(([, state]) => state.storage.values.size > 0);
+    expect(waiting.map(([name]) => name.split(":")[0]).sort()).toEqual(["consent", "level_code"]);
+    for (const [name, state] of waiting) expect([...state.storage.values.keys()], name).not.toContain("code");
+    const signIns = [...worker.kv.store.keys()].filter((key) => /state:/.test(key));
+    expect(signIns).toHaveLength(2);
+    for (const key of signIns) expect(key).not.toMatch(/^(direct-token-)?state:/);
   });
 
   it("gives no rights to a record under a levels name that lost its levels", async () => {

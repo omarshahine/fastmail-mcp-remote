@@ -116,12 +116,13 @@ Check after the deploy, because only the live Access application can show it:
 
 1. Connect a client. You see the access screen. If the sign-in fails with "no nonce", Access did not return the nonce: go back to the previous version.
 2. Click **Switch user**. Access signs you out, asks for a login and comes back to the screen.
-3. Connect from each client that you use. Some clients open the sign-in in a popup; the pages cut the link to the window that opened them.
+3. Connect from each client that you use. Some clients open the sign-in in a popup and wait for it there.
 4. Send one email to yourself with a Send connection, and approve it on the page.
 
 **To go back:** `npx wrangler rollback`. The older version does not know levels, so connections with levels have KV names that it does not read:
 
 - It refuses them, at a use (401) and at a refresh (`invalid_grant`). They work again when the new version is back, or connect them again in the older version, which gives them the full rights of the account.
+- It also refuses codes, access screens and sign-ins that were open. Start those again.
 - Connections from before access levels keep working in both versions.
 - Action links of the new version do not work in the older one. A send approval that is open can still be approved by you until it expires (10 minutes).
 

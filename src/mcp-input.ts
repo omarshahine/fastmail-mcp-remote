@@ -13,18 +13,12 @@ function inputError(status: 400 | 413 | 415, code: number, message: string): Res
   return Response.json({ jsonrpc: "2.0", error: { code, message }, id: null }, { status });
 }
 
-/** Consume once, counting actual bytes before decoding or JSON/SDK validation. */
-export async function readMcpBody(request: Request): Promise<{ parsedBody: unknown } | { response: Response }> {
-  if (!isJsonContentType(request.headers.get("Content-Type"))) {
-    return { response: inputError(415, -32000, "Unsupported Media Type: Content-Type must be application/json") };
-  }
-  const declaredLength = Number(request.headers.get("Content-Length"));
-  const tooLarge = () => inputError(413, -32600, "MCP request body exceeds the 36 MiB limit");
-  if (declaredLength > MAX_MCP_BODY_BYTES) {
+/** Read a body as text, counting actual bytes before decoding. Null when it is over the limit. */
+export async function readLimitedText(request: Request, maxBytes: number): Promise<string | null> {
+  if (Number(request.headers.get("Content-Length")) > maxBytes) {
     void request.body?.cancel().catch(() => {});
-    return { response: tooLarge() };
+    return null;
   }
-
   const reader = request.body?.getReader();
   const decoder = new TextDecoder();
   let bytes = 0;
@@ -35,19 +29,30 @@ export async function readMcpBody(request: Request): Promise<{ parsedBody: unkno
         const { done, value } = await reader.read();
         if (done) break;
         bytes += value.byteLength;
-        if (bytes > MAX_MCP_BODY_BYTES) {
+        if (bytes > maxBytes) {
           // Do not await cancellation of an untrusted producer.
           void reader.cancel().catch(() => {});
-          return { response: tooLarge() };
+          return null;
         }
         text += decoder.decode(value, { stream: true });
       }
     }
-    text += decoder.decode();
+    return text + decoder.decode();
+  } finally {
+    reader?.releaseLock();
+  }
+}
+
+/** Consume once, before JSON/SDK validation. */
+export async function readMcpBody(request: Request): Promise<{ parsedBody: unknown } | { response: Response }> {
+  if (!isJsonContentType(request.headers.get("Content-Type"))) {
+    return { response: inputError(415, -32000, "Unsupported Media Type: Content-Type must be application/json") };
+  }
+  try {
+    const text = await readLimitedText(request, MAX_MCP_BODY_BYTES);
+    if (text === null) return { response: inputError(413, -32600, "MCP request body exceeds the 36 MiB limit") };
     return { parsedBody: JSON.parse(text) as unknown };
   } catch {
     return { response: inputError(400, -32700, "Parse error: invalid JSON request body") };
-  } finally {
-    reader?.releaseLock();
   }
 }

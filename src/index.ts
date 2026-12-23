@@ -83,7 +83,8 @@ const protectSignIn: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
   }
   // A redirect is never a document that can be read. On the redirect back to a
   // client this header would only cut a sign-in popup from the window waiting for it.
-  if (!headers.has("Location")) headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  // The access screen and the page back to the client set their own value for the same reason.
+  if (!headers.has("Location") && !headers.has("Cross-Origin-Opener-Policy")) headers.set("Cross-Origin-Opener-Policy", "same-origin");
 };
 for (const path of ["/mcp/authorize", "/mcp/callback", "/mcp/consent", "/get-token", "/get-token/callback", "/approve/send/*"]) {
   app.use(path, protectSignIn);

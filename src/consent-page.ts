@@ -79,7 +79,7 @@ const STYLE = `
 	@media (max-width: 30rem) { main { padding: 24px 20px; } }
 `;
 
-function page(title: string, body: string, options: { status?: number; head?: string; form?: boolean } = {}): Response {
+function page(title: string, body: string, options: { status?: number; head?: string; form?: boolean; keepOpener?: boolean } = {}): Response {
 	const html = `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -98,7 +98,7 @@ ${body}
 </html>`;
 	return new Response(html, {
 		status: options.status ?? 200,
-		headers: htmlSecurityHeaders({ form: options.form }),
+		headers: htmlSecurityHeaders({ form: options.form, keepOpener: options.keepOpener }),
 	});
 }
 
@@ -115,20 +115,21 @@ export function messagePage(title: string, text: string, status = 200): Response
 export function leavePage(target: string, title: string, text: string): Response {
 	return page(title, `	<h1>${escapeHtml(title)}</h1>\n	<p class="soft">${escapeHtml(text)}</p>`, {
 		head: `<meta http-equiv="refresh" content="0;url=${escapeHtml(target)}">`,
+		keepOpener: true,
 	});
 }
 
 /** What Send means on this server. It must stay true for every approval mode. */
 export function describeSending(env: Env): string {
-	return `${describeEmailSending(env)}. With Write, it can also add guests to a calendar event, and they can get an invitation by email`;
+	return `${describeEmailSending(env)}. Invitations to guests of calendar events (with Write) go out without your approval`;
 }
 
 function describeEmailSending(env: Env): string {
 	switch (getSendApprovalMode(env)) {
 		case 'required':
 			return inlineReplyApprovalEnabled(env)
-				? 'Send email after you approve each one. The app itself can approve replies to people you have emailed before'
-				: 'Send email after you approve each one on a web page that we open for you';
+				? 'Emails wait for your approval on a web page that we open for you, but the app itself can approve replies to people you have emailed before'
+				: 'Emails wait for your approval on a web page that we open for you';
 		case 'client':
 			return 'Send email on your behalf. This server does not ask you first: the app decides if it asks';
 		case 'off':
@@ -200,5 +201,5 @@ ${levelRow('send', options.levels.send, options.sendText)}
 			<button type="submit" name="decision" value="cancel">Cancel</button>
 			<button class="allow" type="submit" name="decision" value="allow">Allow</button>
 		</div>
-	</form>`, { form: true });
+	</form>`, { form: true, keepOpener: true });
 }

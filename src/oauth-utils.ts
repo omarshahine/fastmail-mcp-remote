@@ -383,6 +383,8 @@ export interface ConsentRecord extends AccessRequest {
 	user_id: string;
 	user_login: string;
 	browser: string;
+	/** The screen showed Read as available. */
+	read_offered: boolean;
 	expires_at: string;
 }
 

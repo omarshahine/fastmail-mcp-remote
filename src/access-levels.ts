@@ -135,8 +135,17 @@ export async function authorizeTool(
 	args?: Record<string, unknown>,
 ): Promise<PermissionResult> {
 	const config = await getPermissionsConfig(env.OAUTH_KV);
-	const account = isToolAllowed(getUserConfig(config, grant.userLogin), toolName, args);
-	return account.allowed ? levelResult(grant, toolName, args) : account;
+	const userConfig = getUserConfig(config, grant.userLogin);
+	const account = isToolAllowed(userConfig, toolName, args);
+	if (!account.allowed) return account;
+	// The account config has no rule for guests. A grant from before levels keeps its rights.
+	if (grant.levels && invitesGuests(toolName, args) && !isToolAllowed(userConfig, 'send_email').allowed) {
+		return {
+			allowed: false,
+			error: `Permission denied: '${toolName}' with participants needs Send, which is turned off for your account. Leave out participants to create the event without guests.`,
+		};
+	}
+	return levelResult(grant, toolName, args);
 }
 
 /** The tools to advertise to this grant. */

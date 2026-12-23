@@ -36,8 +36,8 @@ async function create(env: Env, name: string, data: StoredRecord): Promise<void>
   if (!result.ok) throw new Error(result.error);
 }
 
-// A code carries access levels. Under a name of its own, a version from before
-// levels does not find it and cannot turn it into a connection with full rights.
+// Keeps codes apart from consent tokens. This name does not stop a version from
+// before levels, because a client can send it as its code: see OAuthCodeStore.
 const CODE_PREFIX = "level_code:";
 
 export function createAuthorizationCode(env: Env, code: string, data: OAuthCodeData): Promise<void> {
@@ -82,7 +82,10 @@ function json(data: CodeStoreResponse, status = 200): Response {
 
 /** Atomic, single-use storage for one authorization code or one waiting access screen. */
 export class OAuthCodeStore {
-  private readonly key = "code";
+  // A version from before levels reads only "code", and would ignore the levels
+  // and give full rights. Under another key it finds nothing, whatever name a
+  // client sends. Never use "code" again.
+  private readonly key = "level_record";
 
   constructor(
     private readonly ctx: DurableObjectState,

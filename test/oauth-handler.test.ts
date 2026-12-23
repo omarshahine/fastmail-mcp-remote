@@ -248,7 +248,7 @@ describe('handleToken — client registration TTL slides on use', () => {
 		private values = new Map<string, unknown>();
 
 		constructor(code?: unknown) {
-			if (code) this.values.set('code', structuredClone(code));
+			if (code) this.values.set('level_record', structuredClone(code));
 		}
 
 		async get<T>(key: string): Promise<T | undefined> {

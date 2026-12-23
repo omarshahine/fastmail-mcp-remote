@@ -41,11 +41,16 @@ function memoryKv() {
 
 function codeNamespace() {
   const stores = new Map<string, OAuthCodeStore>();
+  const states = new Map<string, MemoryState>();
   return {
+    /** The storage of each object, by name. */
+    states,
     getByName(name: string) {
       let store = stores.get(name);
       if (!store) {
-        store = new OAuthCodeStore(new MemoryState() as unknown as DurableObjectState, {} as Env);
+        const state = new MemoryState();
+        states.set(name, state);
+        store = new OAuthCodeStore(state as unknown as DurableObjectState, {} as Env);
         stores.set(name, store);
       }
       return { fetch: (request: Request | string, init?: RequestInit) => store!.fetch(new Request(request, init)) };

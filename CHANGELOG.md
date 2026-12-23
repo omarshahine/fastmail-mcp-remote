@@ -28,7 +28,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Action URLs, attachment links and send approvals stop working when the
   connection that made them is removed or loses the right. The send review page
   no longer opens then either.
-- `create_calendar_event` with `participants` also needs the Send level.
+- `create_calendar_event` with `participants` also needs the Send level, and an
+  account that has Send turned on.
 - The send review page labels Cc and Bcc, and says "Draft changed" when the draft
   was edited, sent or deleted, also when Fastmail gave it a new id.
 
