@@ -68,7 +68,7 @@ auth
 
 program
   .command("permissions")
-  .description("Show available tool categories based on account permissions")
+  .description("Show access levels and tool categories of this connection")
   .option("--json", "Output as JSON for machine parsing")
   .action(async (opts) => {
     try {
@@ -92,10 +92,11 @@ program
       }
 
       if (opts.json) {
-        console.log(JSON.stringify({ disabledCategories: disabled }));
+        console.log(JSON.stringify({ disabledCategories: disabled, ...(result.accessLevels ? { accessLevels: result.accessLevels } : {}) }));
       } else {
         console.log(`Role: ${result.role}`);
         console.log(`User: ${result.authenticatedUser}`);
+        if (result.accessLevels) console.log(`Access: ${result.accessLevels.join(", ")}`);
 
         const allCategories = [
           "EMAIL_READ", "CONTACTS", "CALENDAR_READ", "CALENDAR_WRITE",

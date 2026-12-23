@@ -355,6 +355,9 @@ Create a Cloudflare Access SaaS application for OAuth:
    - **Redirect URI:** `https://your-worker.example.com/mcp/callback`
 5. Configure access policy to allow your users (e.g., email domain or specific emails)
 6. Copy the **Client ID** and generate a **Client Secret**
+7. Turn on **PKCE** for the application if it is offered. The Worker always sends an S256 challenge
+
+Any login method of Access works, including a generic OIDC provider (for example one for Sign in with Apple). The Worker reads only the `email` claim that Access returns and compares it with `ALLOWED_USERS`. See [docs/deployment.md](docs/deployment.md#login-methods).
 
 ### 3. Configure Environment Variables
 
@@ -371,7 +374,7 @@ Add `ACCESS_TEAM_NAME` and `ALLOWED_USERS` as plaintext vars in your `wrangler.j
 - **ACCESS_TEAM_NAME**: Your Cloudflare Zero Trust team name (the subdomain before `.cloudflareaccess.com`). Required: sign-in fails until it is set. The CLI's `--team` flag no longer selects the team.
 - **ALLOWED_USERS**: Comma-separated list of email addresses allowed to access the server
 - **SEND_APPROVAL_MODE**: Outbound mail policy. `required` is the default and server-enforced. `client` relies on the MCP client's tool approval UI. `off` sends directly.
-- **INLINE_REPLY_APPROVAL**: Optional. `on` (default) lets the send review card approve eligible replies inline. `off` requires the authenticated review page for every send. See [Inline approval of low-risk replies](#inline-approval-of-low-risk-replies).
+- **INLINE_REPLY_APPROVAL**: Optional. `off` (default) requires the authenticated review page for every send. `trust-client` lets the send review card approve eligible replies inline. See [Inline approval of low-risk replies](#inline-approval-of-low-risk-replies).
 
 Two optional vars tighten things further:
 
@@ -384,12 +387,16 @@ For local development, also add these to `.dev.vars` (gitignored).
 
 ### Outbound email approval
 
+Send needs the [Send level](#access-levels). The approval belongs to the exact draft, the connection and the person that asked for it.
+
 With `SEND_APPROVAL_MODE=required`, `send_email`, `send_copy`, and immediate replies never submit mail during the initial tool call. The server:
 
 1. Creates a Fastmail draft containing the exact recipients, subject, body, and attachments.
-2. Stores a ten-minute approval bound to the authenticated MCP user and a digest of that draft.
+2. Stores a ten-minute approval bound to the user, the connection and a digest of that draft.
 3. Opens an authenticated review page through MCP URL elicitation when the client supports it, or returns the review URL in the tool result.
-4. Re-checks the draft digest and submits it once after approval. Declined and expired approvals leave the draft unsent.
+4. After approval, re-checks the user, the connection, its Send level, the account config and the draft digest, and then submits the draft once. Declined and expired approvals leave the draft unsent.
+
+The server never asks for this approval with a form elicitation, because an agent can answer a form. A client's "accept" of the URL only means that it opened the page.
 
 The review URL works with regular MCP, Code Mode, the CLI, and OpenClaw. MCP 2026-07-28 clients use the stateless multi-round-trip elicitation flow. Older and headless clients receive the authenticated URL in the normal tool result. Tool annotations also mark outbound tools as write operations for clients with native approval policies. Code Mode cannot expose annotations for its inner tools, so it always applies the server gate unless approval mode is explicitly `off`.
 
@@ -397,17 +404,21 @@ The review URL works with regular MCP, Code Mode, the CLI, and OpenClaw. MCP 202
 
 On `/mcp`, the four send tools (`send_email`, `send_copy`, `reply_to_email`, `forward_email`) link to the `ui://fastmail/send-review.html` app. Hosts that support MCP Apps, such as claude.ai, render it next to the tool result. The card shows the approval status, From, To, Cc, Bcc, the subject, and a sanitized preview in a sandboxed iframe. It loads that data through the app-only `ui_get_send_review` tool, which returns the approval only to the user who created it, and refreshes every 5 seconds until the approval is sent, declined, or expired.
 
-For most sends the card cannot approve anything. Its **Review & approve** button only opens the authenticated `/approve/send/:id` page, which stays the place a send is approved. The exception is an eligible reply, described below. A reply or forward saved as a draft shows "Saved as draft. Nothing was sent.", a direct send (approval mode `off`) shows "Sent.", and a failed call shows its error.
+The card cannot approve anything. Its **Review & approve** button only opens the authenticated `/approve/send/:id` page, which is the place a send is approved. The exception is the optional setting described below. A reply or forward saved as a draft shows "Saved as draft. Nothing was sent.", a direct send (approval mode `off`) shows "Sent.", and a failed call shows its error.
 
 #### Inline approval of low-risk replies
 
+**Off by default.** The card and the model use the same client and the same token. A one-time value for the card would also pass through that client, so the server cannot tell your click from a call by the model in a client that ignores the app-only setting of a tool. With `INLINE_REPLY_APPROVAL=trust-client` you decide to trust your clients with that. The older value `on` no longer turns it on.
+
+With `trust-client`:
+
 A `reply_to_email` approval is marked eligible for inline approval when every To and Cc recipient is one of your identities or appears (exact match, ASCII case-insensitive) in the To, Cc or Bcc of a message in your Sent mailbox that you sent: it must come from one of your identities and must not be a draft. It must also have no Bcc, no attachments and at most 10 recipients, and any lookup error means not eligible. Inline **Send** is available only to clients on the 2026-07-28 protocol that declare MCP Apps support (the `io.modelcontextprotocol/ui` extension). 2025-era clients and Code Mode still get the review card where they support it, but never the inline **Send** button or `ui_approve_send`. For these replies the card shows a primary **Send** button and a secondary **Review in browser** link. **Send** calls the app-only `ui_approve_send` tool, which uses the same guarded path as the approval page: permission and draft-digest re-checks, single use, ten-minute expiry and duplicate-send protection. It refuses anything that is not eligible. `send_email`, `send_copy`, `forward_email` and replies to anyone outside that set keep the **Review & approve** page.
 
-Set `INLINE_REPLY_APPROVAL=off` to disable this. The flag is checked when the approval is created and again when it is approved, so turning it off also blocks approvals that already exist.
+The flag is checked when the approval is created and again when it is approved, so turning it off also blocks approvals that already exist.
 
 Because Sent decides who counts as known, `move_email` and `bulk_move` refuse to move mail into Sent ("Emails cannot be moved into Sent."). Moves to any other mailbox, including the email reader's **Archive** action, work as before.
 
-Accepted risk: a compromised known contact, or prompt injection inside an existing thread, could get a reply sent to that contact without the review page. The recipient set is limited to people you have already emailed, but the body is not reviewed on the page.
+Accepted risk with `trust-client`: a client that shows app-only tools to the model lets the model approve such a reply. Also, a compromised known contact, or prompt injection inside an existing thread, could get a reply sent to that contact without the review page. The recipient set is limited to people you have already emailed, but the body is not reviewed on the page.
 
 Which clients get the apps:
 
@@ -581,7 +592,8 @@ GitHub Copilot CLI doesn't support automatic OAuth client registration, so you n
 - Fastmail API token stored encrypted in Cloudflare secrets
 - OAuth tokens stored in Cloudflare KV with TTL expiration
 - All traffic over HTTPS
-- Email-based allowlist for access control
+- Email-based allowlist for access control, checked at every use and every refresh
+- An [access screen](#access-levels) before any authorization code is made. The sign-in and the screen are bound to the browser that started them, the form works once, and the pages have no scripts and cannot be framed
 - Email action URLs use HMAC-SHA256 signatures with 24-hour expiry and single-use nonces
 - Dynamic client registrations (`/register`) carry a 90-day KV expiry that bounds
   growth from that open endpoint. See **Client registration lifetime** below.
@@ -642,7 +654,37 @@ exchange it for a linked access token. CLI users must sign in once with
 Headless clients can sign in with `fastmail auth --headless`; tokens issued by
 `/get-token` also have a backing revocable session.
 
+## Access Levels
+
+After you sign in, the server shows an access screen. It names the app, the host that gets the answer and the address you signed in with, and asks what the connection may do:
+
+| Level | What it allows | At the start |
+|-------|----------------|--------------|
+| **Read** | Search and read email, contacts and calendars | Always on |
+| **Write** | Make and change drafts, replies and forwards, move, delete and organize email, memos, action URLs, create calendar events | Off |
+| **Send** | Send email. With the default `SEND_APPROVAL_MODE=required` you approve each email on a page of this server; the screen says what is true for your setting | Off |
+
+- **Allow** connects the app. **Cancel** sends it `access_denied`. **Switch user** signs you out of Cloudflare Access (for every app behind it) and starts the same request again.
+- A connection can do what its levels **and** the [account config](#delegate-access-role-based-permissions) both allow. The account config is the upper limit: a level it does not allow is shown as not available, and a later change to it also limits connections that exist.
+- The levels are checked on every path: tool calls on `/mcp`, Code Mode, the CLI, action URLs, attachment links and send approvals. A link or an approval stops working when the connection that made it is removed or loses the right.
+- `/get-token` (`fastmail auth --headless`) shows the same screen.
+- **To change the levels, connect again.** A token refresh never adds one.
+- Connections made before access levels existed have none stored and keep the rights of their account until you connect them again.
+
+**Draft only:** tick Write and leave Send off. The connection can prepare email, but it has no way to send: not with `sendImmediately`, `send_copy`, Code Mode, the CLI or an action URL, and it cannot approve a send that another connection prepared.
+
+### See and remove connections
+
+There is no page for this. The key list shows the app name, the levels and the start date of each connection (connections from before access levels show only the key):
+
+```bash
+npx wrangler kv key list --binding=OAUTH_KV --prefix="refresh_token:" --remote
+npx wrangler kv key delete --binding=OAUTH_KV "refresh_token:<hash>" --remote   # removes one connection
+```
+
 ## Delegate Access (Role-Based Permissions)
+
+To limit one app, use its [access levels](#access-levels). You do not need a second account for that. The roles below limit a whole account.
 
 The server supports role-based access control with two layers:
 
@@ -713,7 +755,7 @@ npx wrangler kv key put --binding=OAUTH_KV "config:permissions" '{
 
 - **tools/list filtering**: Delegates only see tools they're allowed to use. Disabled categories are hidden for all roles.
 - **tools/call interception**: If a delegate tries to call a denied tool, they receive a JSON-RPC error with an actionable hint (e.g., "Use 'create_draft' to compose emails as drafts instead").
-- **Config caching**: Permissions config is cached for 5 minutes to minimize KV reads.
+- **Config caching**: Permissions config is read at each use and cached for 5 minutes to minimize KV reads, so a change can take that long. Removal from `ALLOWED_USERS` takes effect with the deploy.
 - **Unknown users**: Fall back to `default_role` and `default_disabled_categories`.
 - **Case-insensitive**: Email lookups are case-insensitive.
 

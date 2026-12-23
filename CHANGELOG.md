@@ -8,6 +8,24 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+- An access screen with Read, Write and Send levels, shown after sign-in and
+  before the authorization code is made, also for `/get-token`. The levels are
+  stored on the connection and checked together with the account config on every
+  path. Connections that exist keep the rights of their account until they
+  connect again. See **Access Levels** in README.md.
+- Sign-in, the access screen and the send review page are bound to the browser
+  that started them, and the Access sign-in uses a nonce.
+- `check_function_availability`, `fastmail auth` and `fastmail permissions` show
+  the levels of the connection.
+
+### Changed
+- `INLINE_REPLY_APPROVAL` is now off by default, and `on` no longer turns it on.
+  The server cannot tell a click in the review card from a call by the model, so
+  every reply goes through the review page. `trust-client` turns it back on.
+- Action URLs, attachment links and send approvals stop working when the
+  connection that made them is removed or loses the right.
+
 ### Removed
 - The `FastmailMCP` session Durable Object, its `MCP_OBJECT` binding and the
   unused `filterToolsListResponse`, `filterSseToolsListResponse` and

@@ -5,25 +5,29 @@ On-demand reference for the OAuth flow, KV layout, Code Mode and Fastmail API li
 ## OAuth Flow
 
 1. Client requests `/mcp/authorize` with `client_id`, `redirect_uri` and a PKCE `code_challenge` with `code_challenge_method=S256`. S256 PKCE is required for every non-OOB redirect URI (the server returns HTTP 400 without it, and rejects `plain`); only explicit OOB flows (`urn:ietf:wg:oauth:2.0:oob` or `oob:`) may omit it
-2. Server redirects to Cloudflare Access login (GitHub or OTP)
+2. Server sets the `__Host-fm_browser` cookie (a random browser id), stores its hash, a nonce and a PKCE verifier in the one-time `state:` record, and redirects to Cloudflare Access (any login method)
 3. User authenticates, Access redirects to `/mcp/callback` with code
-4. Server exchanges code for ID token, validates user email against allowlist
-5. Server issues authorization code to client
-6. Client exchanges code for access token via `/mcp/token`
-7. Client uses the Bearer token to access the streamable HTTP `/mcp` endpoint
+4. Server checks that the browser is the same, exchanges the code, checks the ID token and its nonce, and validates the email against the allowlist
+5. Server stores a one-time consent record and shows the access screen (`src/consent-page.ts`)
+6. The form posts to `/mcp/consent`. Server checks the origin, the browser, the one-time value, the client and each field, and checks the allowlist and the account config again
+7. Allow: server issues an authorization code with the chosen levels. Cancel: `access_denied`. Both go back with a page that contains `<meta http-equiv="refresh">`, because Chromium applies CSP `form-action` to redirects after a form post
+8. Client exchanges code for access token via `/mcp/token`. The answer has `access_levels`
+9. Client uses the Bearer token to access the streamable HTTP `/mcp` endpoint
 
 ## KV Keys
 
 | Key Pattern | Data | TTL |
 |-------------|------|-----|
-| `state:{id}` | OAuth state (client_id, redirect_uri, PKCE, etc.) | 10 min |
+| `state:{id}`, `direct-token-state:{id}`, `send-approval-auth:{id}` | One sign-in through Access: what it is for, browser hash, nonce, PKCE verifier | 10 min |
 | `token:{hash}` | Access token info, including `refresh_token_hash` session link | 30 days, sliding on valid use |
-| `refresh_token:{hash}` | Session identity/scope and `revoked` kill switch, shared by all access descendants | None |
+| `refresh_token:{hash}` | Session identity, scope, `levels` and `revoked` kill switch, shared by all access descendants. The key metadata has `client`, `levels`, `created_at` | None |
 | `refresh_token_usage:{hash}` | Latest access-token hash and refresh time (audit only) | 90 days |
 | `client:{id}` | Registered client info | 90 days |
 
 OAuth authorization codes live for one minute in the `AUTHORIZATION_CODES`
 Durable Object namespace. Each code has its own object so redemption is atomic.
+The consent records of the access screen use the same namespace with names
+`consent:<token>` (10 minutes, one use). `/mcp/token` never accepts them.
 
 Access validation and refresh grants both reject missing or revoked refresh
 records. Setting `revoked: true` or deleting `refresh_token:{hash}` revokes the
@@ -36,6 +40,17 @@ grants, and execution of a reviewed send.
 The `/get-token` callback used by headless authentication issues the same linked
 token pair as the OAuth grant. It displays only the access token; the undisplayed
 refresh record remains its backing revocable session.
+
+## Access Levels
+
+`src/access-levels.ts` is the only place that decides. `TOOL_LEVELS` gives each tool `read`, `write` or `send`; an unlisted tool needs `send` and fails a test. `reply_to_email` and `forward_email` need `write` for a draft and `send` with `sendImmediately: true`.
+
+- `authorizeTool` (every tool call, also in Code Mode) and `visibleToolsFor` (`tools/list`) need the account config AND the levels of the connection.
+- `authorizeLaterUse` is for action URLs, attachment links and send approvals, which are used without a Bearer token. It reads the session record of the connection that made them, and `ALLOWED_USERS`, again.
+- Levels are stored on the code, the access token and the session record. An access token whose levels differ from its session is refused. A refresh copies the levels of the session.
+- A record without `levels` is from before access levels and keeps the account rights. An unreadable value gives no rights. A code without levels is refused.
+
+Our pages use `Referrer-Policy: no-referrer`, so browsers send `Origin: null` with their form posts. `isFromThisSite` then needs `Sec-Fetch-Site: same-origin`, which a page cannot set.
 
 ## Code Mode
 

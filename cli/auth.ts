@@ -190,9 +190,11 @@ async function saveAndReport(
   token: string,
   expiresAt: string,
   userLogin?: string,
+  accessLevels?: string[],
 ): Promise<void> {
   await saveConfig({ url: baseUrl, clientId, teamName, token, tokenExpiresAt: expiresAt, userLogin });
   console.log("Authentication successful!");
+  if (Array.isArray(accessLevels)) console.log(`Access: ${accessLevels.join(", ")}`);
   console.log(
     `Token expires: ${new Date(expiresAt).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}`,
   );
@@ -300,12 +302,13 @@ export async function authenticate(
     access_token: string;
     expires_in: number;
     user_login?: string;
+    access_levels?: string[];
   };
 
   const expiresAt = new Date(
     Date.now() + tokenData.expires_in * 1000,
   ).toISOString();
-  await saveAndReport(baseUrl, resolvedTeamName, clientId, tokenData.access_token, expiresAt, tokenData.user_login);
+  await saveAndReport(baseUrl, resolvedTeamName, clientId, tokenData.access_token, expiresAt, tokenData.user_login, tokenData.access_levels);
 }
 
 /**
@@ -314,7 +317,7 @@ export async function authenticate(
  * Uses the server's /get-token direct token flow:
  * 1. Print a URL the user opens in any browser (even on another machine)
  * 2. User authenticates via Cloudflare Access in that browser
- * 3. Server generates a Bearer token and displays it on the page
+ * 3. User picks the access levels; server displays a Bearer token with those levels
  * 4. User copies the token and pastes it back into the terminal
  * 5. CLI validates the token against the server and caches it
  */
@@ -343,7 +346,8 @@ export async function authenticateHeadless(
   console.log("");
   console.log(`  ${tokenUrl}`);
   console.log("");
-  console.log("After authenticating, copy the Bearer token shown on the page.");
+  console.log("Sign in, choose what the CLI may do (read only unless you tick more),");
+  console.log("and copy the Bearer token shown on the page.");
   console.log("");
 
   const token = await promptSecret("Paste your Bearer token here: ");

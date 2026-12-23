@@ -20,6 +20,8 @@ fastmail auth logout    # Remove cached credentials
 
 # Headless auth (SSH / no-browser environments)
 fastmail auth --headless --url https://your-worker.example.com
+# The sign-in page asks what the CLI may do. Read is always on; tick Write and Send as needed.
+# To change it, run auth again. `fastmail permissions` shows the current access.
 ```
 
 ## Quick Reference
@@ -70,6 +72,7 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Ed
 
 - **For replies, ALWAYS use `fastmail email reply <id>`.** Never use `fastmail email draft ...` to fake a reply — `draft` produces an orphan email with no `In-Reply-To`/`References` headers and no quoted source, so the recipient sees a fresh email rather than a threaded reply.
 - **Draft vs. send:** `fastmail email reply` saves as a draft by default (the user reviews in Fastmail, then hits send). Only pass `--send` when the user explicitly asked to send the reply right now — and confirm once more before doing so.
+- **Draft only:** a connection without the Send level can draft, reply and forward, but has no way to send. When a send fails with "needs the send access level" or "Tool send_email not found", do not retry; make a draft.
 - **Server approval:** `email send` and `email reply --send` leave the message as a Fastmail draft and print an authenticated review URL. Nothing is submitted until the user approves that page.
 - **Reply-all:** Pass `--all` only when the user explicitly selected "reply all". The default is reply-to-sender-only.
 - **Quoting:** `fastmail email reply` quotes the original message automatically. Don't paste the original body into `--body`.
