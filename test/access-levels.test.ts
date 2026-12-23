@@ -750,7 +750,7 @@ describe("send with approval", () => {
     expect(mail.submitDraft).not.toHaveBeenCalled();
   });
 
-  it("labels Cc and Bcc, names every attachment and says which time zone it uses", async () => {
+  it("labels Cc and Bcc, names every attachment and has no script", async () => {
     mail.getDraftApprovalSnapshot.mockImplementation(async () => ({
       ...DRAFT, cc: ["cc@example.com"], bcc: ["hidden@example.com"],
       attachments: [{ blobId: "b", name: "", type: "image/png", size: 10 }],
@@ -758,13 +758,29 @@ describe("send with approval", () => {
     const worker = await makeWorker();
     const { question } = await askToSend(worker, (await connect(worker, ["send"])).access_token);
     const { html } = await review(worker, question.params.url);
+    expect(html).not.toContain("<script");
     const words = html.replace(/<style>[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ");
     expect(words).toContain("To: friend@example.com");
     expect(words).toContain("Cc: cc@example.com");
     expect(words).toContain("Bcc: hidden@example.com");
     expect(words).toContain("Attachments (1)");
     expect(words).toContain("No file name");
-    expect(words).toMatch(/Approval expires .*\(UTC time zone\)/);
+  });
+
+  it.each([
+    [0, "10 minutes"], [90, "8 minutes"], [8 * 60 + 30, "1 minute"], [9 * 60 + 30, "less than a minute"],
+  ])("says how much time is left, without a time zone (opened after %i seconds)", async (seconds, left) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() });
+    try {
+      const worker = await makeWorker();
+      const { question } = await askToSend(worker, (await connect(worker, ["send"])).access_token);
+      vi.setSystemTime(Date.now() + seconds * 1000);
+      const { html } = await review(worker, question.params.url);
+      expect(html).toContain(`Approval expires ${left} after you opened this page<`);
+      expect(html).not.toContain("UTC");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("belongs to the owner, the connection and the browser that signed in", async () => {

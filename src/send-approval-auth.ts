@@ -182,11 +182,9 @@ export function renderSendApprovalReview(
       <div><div class="file-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div><div class="file-meta">${escapeHtml(item.type)} · ${formatFileSize(item.size)}</div></div>
     </div>`;
   }).join("");
-  const expires = new Date(record.expiresAt).toLocaleString("en-US", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "UTC",
-  });
+  // Time left, not a time of day: this page has no script, so it cannot know the reader's time zone.
+  const minutes = Math.floor((new Date(record.expiresAt).getTime() - Date.now()) / 60_000);
+  const timeLeft = minutes < 1 ? "less than a minute" : minutes === 1 ? "1 minute" : `${minutes} minutes`;
   const initial = (snapshot.from.trim()[0] || "F").toUpperCase();
 
   return page("Approve email", `
@@ -195,7 +193,7 @@ export function renderSendApprovalReview(
         <h1>Ready to send?</h1>
         <p class="helper">Check the recipients and message below.</p>
         <div class="decision-bar">
-          <div class="expires">Approval expires ${escapeHtml(expires)} (UTC time zone)</div>
+          <div class="expires">Approval expires ${timeLeft} after you opened this page</div>
           <form class="actions" method="post" action="/approve/send/${encodeURIComponent(record.id)}">
             <input type="hidden" name="token" value="${escapeHtml(formToken)}">
             <button class="decline" type="submit" name="decision" value="decline">Keep as draft</button>
