@@ -155,6 +155,7 @@ function offSentence(names: string[]): string {
 export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessLevel, LevelText> {
 	const can = (tool: string, args?: Record<string, unknown>) => isToolAllowed(userConfig, tool, args).allowed;
 
+	// META is not named here: its one tool lists functions and reads nothing from the account.
 	const readable: [string, boolean][] = [
 		['email', can('get_email')],
 		['contacts', can('list_contacts')],
@@ -167,7 +168,7 @@ export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessL
 	const organize = can('move_email');
 	const events = can('create_calendar_event');
 	const writeOn = [
-		replies ? 'draft replies' : drafts ? 'draft new emails' : '',
+		drafts && replies ? 'draft emails and replies' : replies ? 'draft replies' : drafts ? 'draft new emails' : '',
 		organize ? 'move, delete and organize your email' : '',
 		events ? 'add events to your calendars' : '',
 	].filter(Boolean);

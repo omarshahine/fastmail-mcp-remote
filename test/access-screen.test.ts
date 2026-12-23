@@ -45,7 +45,7 @@ describe("the text of each level says only what is on", () => {
   const INVITATIONS = "Invitations to guests of calendar events (with Write) go out without your approval";
   const FULL = {
     read: "Search and read your email, contacts and calendars. Always on.",
-    write: "Draft replies, move, delete and organize your email, and add events to your calendars",
+    write: "Draft emails and replies, move, delete and organize your email, and add events to your calendars",
     send: `Emails ${WAIT}. ${INVITATIONS}`,
   };
 
@@ -53,7 +53,7 @@ describe("the text of each level says only what is on", () => {
     ["everything on", [], {}],
     ["contacts and calendars off", ["CONTACTS", "CALENDAR_READ", "CALENDAR_WRITE"], {
       read: "Search and read your email. Always on. Contacts and calendars are off for this account.",
-      write: "Draft replies, and move, delete and organize your email. Calendar events are off for this account.",
+      write: "Draft emails and replies, and move, delete and organize your email. Calendar events are off for this account.",
       send: `Emails ${WAIT}`,
     }],
     ["contacts off", ["CONTACTS"], { read: "Search and read your email and calendars. Always on. Contacts are off for this account." }],
@@ -62,14 +62,17 @@ describe("the text of each level says only what is on", () => {
       read: "See which functions it may use. Always on. Email, contacts and calendars are off for this account.",
     }],
     ["only calendar writes off", ["CALENDAR_WRITE"], {
-      write: "Draft replies, and move, delete and organize your email. Calendar events are off for this account.",
+      write: "Draft emails and replies, and move, delete and organize your email. Calendar events are off for this account.",
       send: `Emails ${WAIT}`,
     }],
     ["only calendar events to write", ["DRAFT", "REPLY", "INBOX_MANAGE"], {
       write: "Add events to your calendars. Drafts and changes to email are off for this account.",
       send: `New emails and copies ${WAIT}. ${INVITATIONS}. Replies and forwards are off for this account.`,
     }],
-    ["new drafts off", ["DRAFT"], { write: `${FULL.write}. New drafts are off for this account.` }],
+    ["new drafts off", ["DRAFT"], {
+      write: "Draft replies, move, delete and organize your email, and add events to your calendars. New drafts are off for this account.",
+    }],
+    ["META off: not named, because its one tool reads nothing from the account", ["META"], {}],
     ["replies off", ["REPLY"], {
       write: "Draft new emails, move, delete and organize your email, and add events to your calendars. Reply drafts are off for this account.",
       send: `New emails and copies ${WAIT}. ${INVITATIONS}. Replies and forwards are off for this account.`,
@@ -103,7 +106,7 @@ describe("the access screen", () => {
     expect(html).toContain(OWNER);
     for (const words of [
       "Search and read your email, contacts and calendars",
-      "Draft replies, move, delete and organize your email, and add events to your calendars",
+      "Draft emails and replies, move, delete and organize your email, and add events to your calendars",
       "Emails wait for your approval on a web page that we open for you. Invitations to guests of calendar events (with Write) go out without your approval", "It gets no other data", "that connection keeps its access until you remove it",
       ">Switch user<", ">Allow<", ">Cancel<",
     ]) expect(html).toContain(words);
@@ -136,7 +139,7 @@ describe("the access screen", () => {
     expect(box(html, "send")).toMatch(/disabled/);
     expect(about(html, "send")).toBe("Not available for this account.");
     expect(box(html, "write")).not.toMatch(/disabled/);
-    expect(about(html, "write")).toBe("Draft replies, and move, delete and organize your email. Calendar events are off for this account.");
+    expect(about(html, "write")).toBe("Draft emails and replies, and move, delete and organize your email. Calendar events are off for this account.");
     expect(await expectNothing(worker, await browser.post([...hidden, ["level", "send"], ALLOW]), 400)).toContain("does not have");
   });
 
