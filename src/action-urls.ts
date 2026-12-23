@@ -8,6 +8,8 @@
  * Uses Web Crypto API (native in Cloudflare Workers).
  */
 
+import type { GrantRef } from './access-levels';
+
 const ACTION_URL_TTL = 86400; // 24 hours
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -105,17 +107,21 @@ export async function generateActionUrls(
 	workerUrl: string,
 	signingKey: string,
 	kv: KVNamespace,
+	owner: GrantRef,
 ): Promise<Record<string, ActionUrls>> {
 	const exp = Math.floor(Date.now() / 1000) + ACTION_URL_TTL;
 	const result: Record<string, ActionUrls> = {};
+	// The nonce remembers which connection made the URL, so that its rights can
+	// be checked again when the URL is used.
+	const nonce = JSON.stringify(owner);
 
 	for (const emailId of emailIds) {
 		const archiveSig = await signAction('archive', emailId, archiveMailboxId, exp, signingKey);
 		const deleteSig = await signAction('delete', emailId, '', exp, signingKey);
 
 		// Store nonces in KV — consumed on first use, auto-expire with TTL
-		await kv.put(nonceKey(archiveSig), '1', { expirationTtl: ACTION_URL_TTL });
-		await kv.put(nonceKey(deleteSig), '1', { expirationTtl: ACTION_URL_TTL });
+		await kv.put(nonceKey(archiveSig), nonce, { expirationTtl: ACTION_URL_TTL });
+		await kv.put(nonceKey(deleteSig), nonce, { expirationTtl: ACTION_URL_TTL });
 
 		result[emailId] = {
 			archiveUrl: `${workerUrl}/api/action/archive/${encodeURIComponent(emailId)}?mid=${encodeURIComponent(archiveMailboxId)}&exp=${exp}&sig=${archiveSig}`,

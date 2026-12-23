@@ -51,6 +51,7 @@ const env = {
 	ACTION_SIGNING_KEY: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
 	ALLOWED_USERS: 'user@example.com',
 	WORKER_URL: 'https://mail.example.test',
+	INLINE_REPLY_APPROVAL: 'trust-client',
 } as unknown as Env;
 const executionCtx = {
 	waitUntil: vi.fn(),

@@ -1,3 +1,5 @@
+import type { ToolContext } from "./tools";
+
 const APPROVAL_TTL_SECONDS = 10 * 60;
 
 export type SendApprovalStatus =
@@ -33,6 +35,8 @@ export interface SendApprovalSnapshot {
 export interface SendApprovalRecord {
   id: string;
   userLogin: string;
+  /** The connection that asked for this send. Its rights are checked again at approval. */
+  grantId?: string;
   toolName: "send_email" | "send_copy" | "reply_to_email" | "forward_email";
   draftId: string;
   payloadDigest: string;
@@ -58,6 +62,12 @@ export interface SendApprovalRequestState {
 type ApprovalStoreResponse =
   | { ok: true; record: SendApprovalRecord }
   | { ok: false; error: string; record?: SendApprovalRecord };
+
+/** An approval belongs to one user and to the connection that asked for it. */
+export function ownsApproval(ctx: ToolContext, record: SendApprovalRecord): boolean {
+  return record.userLogin.toLowerCase() === ctx.getCurrentUser()?.toLowerCase() &&
+    (record.grantId === undefined || record.grantId === ctx.grant?.id);
+}
 
 function stableValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stableValue);

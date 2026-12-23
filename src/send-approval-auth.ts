@@ -7,19 +7,14 @@ import {
   type SendApprovalRecord,
   type SendApprovalSnapshot,
 } from "./send-approval";
-import {
-  generateState,
-  getAccessBaseUrl,
-  resolveAccessTeamName,
-  isUserAllowed,
-  verifyAccessIdToken,
-} from "./oauth-utils";
+import { generateState, isUserAllowed, resolveAccessTeamName } from "./oauth-utils";
+import { canFinishSignIn, finishAccessSignIn, isFromThisSite, isSameBrowser, startAccessSignIn, type SignInProof } from "./access-signin";
 import { executeApprovedSend } from "./send-execution";
 import { buildEmailPreviewDocument } from "./email-preview";
 
 const AUTH_STATE_TTL_SECONDS = 10 * 60;
 
-interface ApprovalAuthState {
+interface ApprovalAuthState extends SignInProof {
   approvalId: string;
   userLogin: string;
 }
@@ -217,70 +212,49 @@ export function renderSendApprovalReview(
   `);
 }
 
-export async function handleSendApprovalStart(env: Env, url: URL): Promise<Response> {
+export async function handleSendApprovalStart(env: Env, request: Request, url: URL): Promise<Response> {
   const pathParts = url.pathname.split("/").filter(Boolean);
   const approvalId = pathParts[pathParts.length - 1] || "";
   const record = await getSendApproval(env, approvalId);
   if (!record) return page("Approval not found", "<h1>Approval not found</h1><p>The link is invalid or no longer available.</p>", 404);
 
-  const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-  if (!env.ACCESS_CLIENT_ID || !teamName) {
+  if (!env.ACCESS_CLIENT_ID || !resolveAccessTeamName(env.ACCESS_TEAM_NAME)) {
     return page("Approval unavailable", "<h1>Approval unavailable</h1><p>Cloudflare Access is not configured.</p>", 500);
   }
 
   const state = generateState();
+  const { proof, location, cookie } = await startAccessSignIn(request, env, {
+    callbackUrl: `${url.origin}/mcp/callback`,
+    state,
+  });
   const stateData: ApprovalAuthState = {
     approvalId,
     userLogin: record.userLogin,
+    ...proof,
   };
   await env.OAUTH_KV.put(`send-approval-auth:${state}`, JSON.stringify(stateData), {
     expirationTtl: AUTH_STATE_TTL_SECONDS,
   });
 
-  const accessBaseUrl = getAccessBaseUrl(teamName);
-  const accessAuthUrl = `${accessBaseUrl}/${env.ACCESS_CLIENT_ID}/authorization`;
-  const params = new URLSearchParams({
-    client_id: env.ACCESS_CLIENT_ID,
-    redirect_uri: `${url.origin}/mcp/callback`,
-    response_type: "code",
-    scope: "openid email profile",
-    state,
-  });
-  return new Response(null, { status: 302, headers: { Location: `${accessAuthUrl}?${params}` } });
+  return new Response(null, { status: 302, headers: { Location: location, "Set-Cookie": cookie } });
 }
 
-export async function handleSendApprovalCallback(env: Env, url: URL): Promise<Response> {
+export async function handleSendApprovalCallback(env: Env, request: Request, url: URL): Promise<Response> {
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
   if (!code || !state) return page("Approval failed", "<h1>Approval failed</h1><p>Missing authorization response.</p>", 400);
 
   const stateJson = await env.OAUTH_KV.get(`send-approval-auth:${state}`);
   if (!stateJson) return page("Approval failed", "<h1>Approval failed</h1><p>The authorization request expired.</p>", 400);
-  await env.OAUTH_KV.delete(`send-approval-auth:${state}`);
   const stateData = JSON.parse(stateJson) as ApprovalAuthState;
+  if (!(await canFinishSignIn(request, stateData))) {
+    return page("Approval failed", "<h1>Approval failed</h1><p>This review was started in another browser. Open the review link again.</p>", 400);
+  }
+  await env.OAUTH_KV.delete(`send-approval-auth:${state}`);
 
   try {
-    // Resolve the team from configuration now; never from state.
-    const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-    if (!env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET || !teamName) throw new Error("Cloudflare Access is not configured");
-    const tokenResponse = await fetch(`${getAccessBaseUrl(teamName)}/${env.ACCESS_CLIENT_ID}/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: env.ACCESS_CLIENT_ID,
-        client_secret: env.ACCESS_CLIENT_SECRET,
-        code,
-        redirect_uri: `${url.origin}/mcp/callback`,
-      }),
-    });
-    if (!tokenResponse.ok) throw new Error("Cloudflare Access token exchange failed");
-    const tokenData = await tokenResponse.json<{ id_token?: string }>();
-    if (!tokenData.id_token) throw new Error("Cloudflare Access did not return an identity token");
-    const identity = await verifyAccessIdToken(tokenData.id_token, {
-      teamName,
-      clientId: env.ACCESS_CLIENT_ID,
-    });
+    if (!env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) throw new Error("Cloudflare Access is not configured");
+    const identity = await finishAccessSignIn(env, { callbackUrl: `${url.origin}/mcp/callback`, code, proof: stateData });
     if (!isUserAllowed(identity.email, env.ALLOWED_USERS || "")) throw new Error("User is not allowed");
     if (identity.email.toLowerCase() !== stateData.userLogin.toLowerCase()) throw new Error("Approval user does not match the sender");
 
@@ -306,6 +280,7 @@ export async function handleSendApprovalCallback(env: Env, url: URL): Promise<Re
     await env.OAUTH_KV.put(`send-approval-form:${formToken}`, JSON.stringify({
       approvalId: record.id,
       userLogin: identity.email,
+      browser: stateData.browser,
     }), { expirationTtl: AUTH_STATE_TTL_SECONDS });
     return renderSendApprovalReview(record, formToken, snapshot);
   } catch (error) {
@@ -315,13 +290,20 @@ export async function handleSendApprovalCallback(env: Env, url: URL): Promise<Re
 }
 
 export async function handleSendApprovalDecision(env: Env, request: Request, approvalId: string): Promise<Response> {
+  // Only the review page of this server, in the browser that signed in, may answer.
+  if (!isFromThisSite(request, new URL(request.url))) {
+    return page("Approval failed", "<h1>Approval failed</h1><p>The answer did not come from the review page.</p>", 403);
+  }
   const form = await request.formData();
   const token = String(form.get("token") || "");
   const decision = form.get("decision") === "approve" ? "approve" : "decline";
   const tokenJson = token ? await env.OAUTH_KV.get(`send-approval-form:${token}`) : null;
   if (!tokenJson) return page("Approval failed", "<h1>Approval failed</h1><p>The form expired or was already used.</p>", 403);
+  const tokenData = JSON.parse(tokenJson) as { approvalId: string; userLogin: string; browser?: string };
+  if (!(await isSameBrowser(request, tokenData.browser))) {
+    return page("Approval failed", "<h1>Approval failed</h1><p>This review belongs to another browser. Open the review link again.</p>", 403);
+  }
   await env.OAUTH_KV.delete(`send-approval-form:${token}`);
-  const tokenData = JSON.parse(tokenJson) as { approvalId: string; userLogin: string };
   if (tokenData.approvalId !== approvalId) return page("Approval failed", "<h1>Approval failed</h1><p>The form does not match this email.</p>", 403);
 
   const record = await getSendApproval(env, approvalId);

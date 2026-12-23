@@ -193,6 +193,7 @@ function registeredSendTools(
     SEND_APPROVAL_MODE: "required",
     WORKER_URL: "https://mail.example.test",
     SEND_APPROVALS: approvalNamespace(),
+    INLINE_REPLY_APPROVAL: "trust-client",
     ...options.env,
   } as unknown as Env;
   const context: ToolContext = {
@@ -334,6 +335,7 @@ describe("outbound tool approval gate", () => {
     const env = {
       ALLOWED_USERS: "sender@example.com",
       SEND_APPROVALS: approvalNamespace(),
+      INLINE_REPLY_APPROVAL: "trust-client",
       OAUTH_KV: { get: vi.fn().mockResolvedValue({
         default_role: "admin", default_disabled_categories: [], users: {},
       }) },
@@ -386,7 +388,7 @@ describe("outbound tool approval gate", () => {
     };
 
     it("marks a reply to a previously emailed sender as inline-eligible", async () => {
-      const env = { SEND_APPROVALS: approvalNamespace(), WORKER_URL: "https://mail.example.test" };
+      const env = { SEND_APPROVALS: approvalNamespace(), WORKER_URL: "https://mail.example.test", INLINE_REPLY_APPROVAL: "trust-client" };
       const handler = registeredSendTools(replyClient(), undefined, { apps: true, env }).get("reply_to_email")!;
       const result = await handler(replyArgs, {});
 

@@ -99,10 +99,11 @@ describe("isInlineReplyEligible", () => {
 });
 
 describe("inlineReplyApprovalEnabled", () => {
-  it("is false only when set to off", () => {
-    expect(inlineReplyApprovalEnabled({} as Env)).toBe(true);
-    expect(inlineReplyApprovalEnabled({ INLINE_REPLY_APPROVAL: "on" } as Env)).toBe(true);
-    expect(inlineReplyApprovalEnabled({ INLINE_REPLY_APPROVAL: "off" } as Env)).toBe(false);
+  it("is on only when the operator chose to trust the client", () => {
+    expect(inlineReplyApprovalEnabled({ INLINE_REPLY_APPROVAL: "trust-client" } as Env)).toBe(true);
+    for (const value of [undefined, "", "on", "off", "true"]) {
+      expect(inlineReplyApprovalEnabled({ INLINE_REPLY_APPROVAL: value } as unknown as Env)).toBe(false);
+    }
   });
 });
 

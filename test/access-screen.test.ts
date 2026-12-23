@@ -1,0 +1,382 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@cloudflare/codemode", () => ({ DynamicWorkerExecutor: class {} }));
+
+import { cleanClientName } from "../src/consent-page";
+import { hashToken } from "../src/oauth-utils";
+import { _resetCache } from "../src/permissions";
+import { hiddenFields, leaveTarget, makeWorker, ORIGIN, OWNER, redeem, REDIRECT, type Worker } from "./helpers/worker";
+
+beforeEach(() => _resetCache());
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+const FLOWS = ["client", "/get-token"] as const;
+const startPath = async (worker: Worker, flow: (typeof FLOWS)[number]) =>
+  flow === "client" ? worker.authorizePath(await worker.register()) : flow;
+
+async function openScreen(options: Parameters<typeof makeWorker>[0] = {}, name: unknown = "Example App") {
+  const worker = await makeWorker(options);
+  const browser = worker.browser();
+  const clientId = await worker.register(name);
+  const response = await browser.signIn(await worker.authorizePath(clientId));
+  const html = await response.text();
+  return { worker, browser, clientId, response, html, hidden: response.status === 200 ? hiddenFields(html) : [] };
+}
+const ALLOW: [string, string] = ["decision", "allow"];
+
+/** No code or token came out of an answer. */
+async function expectNothing(worker: Worker, response: Response, status: number) {
+  expect(response.status).toBe(status);
+  expect(response.headers.get("Location")).toBeNull();
+  const html = await response.text();
+  expect(html).not.toMatch(/http-equiv="refresh"|id="token"|id="authCode"/);
+  expect([...worker.kv.store.keys()].filter((key) => /^(refresh_)?token:/.test(key))).toEqual([]);
+  return html;
+}
+
+const box = (html: string, level: string) => html.match(new RegExp(`<input[^>]*id="level-${level}"[^>]*>`))![0];
+
+describe("the access screen", () => {
+  it("shows who asks, where the answer goes, who is signed in, and Read only by default", async () => {
+    const { response, html } = await openScreen();
+    expect(response.status).toBe(200);
+    expect(html).toContain("<bdi>Example App</bdi> wants to access your Fastmail account");
+    expect(html).toContain("<dd>claude.ai</dd>");
+    expect(html).toContain(OWNER);
+    for (const words of [
+      "Search and read your email, contacts and calendars",
+      "Draft replies, move, delete and organize your email, and update your contacts and calendars",
+      "Send email after you approve each one on a page of this server", "It gets no other data", ">Switch user<", ">Allow<", ">Cancel<",
+    ]) expect(html).toContain(words);
+    expect(box(html, "read")).toMatch(/disabled checked/);
+    for (const level of ["write", "send"]) expect(box(html, level)).not.toMatch(/checked|disabled/);
+  });
+
+  it.each([
+    [{ SEND_APPROVAL_MODE: "off" }, "Send email on your behalf, without asking you first"],
+    [{ SEND_APPROVAL_MODE: "client" }, "This server does not ask you first: the app decides if it asks"],
+    [{ SEND_APPROVAL_MODE: "typo" }, "Send email after you approve each one on a page of this server"],
+    [{ INLINE_REPLY_APPROVAL: "on" }, "Send email after you approve each one on a page of this server"],
+    [{ INLINE_REPLY_APPROVAL: "trust-client" }, "The app itself can approve replies to people you have emailed before"],
+  ])("says what Send means with %j", async (vars, words) => {
+    expect((await openScreen({ vars })).html).toContain(words);
+  });
+
+  it("has a label and a description for every box, and Cancel as the form's default button", async () => {
+    const { html } = await openScreen();
+    for (const level of ["read", "write", "send"]) {
+      expect(html).toContain(`<label for="level-${level}">`);
+      expect(box(html, level)).toContain(`aria-describedby="about-${level}"`);
+      expect(html).toContain(`id="about-${level}"`);
+    }
+    expect(html.indexOf(">Cancel<")).toBeLessThan(html.indexOf(">Allow<"));
+  });
+
+  it("shows a level that the account does not have, and refuses it when posted anyway", async () => {
+    const { worker, browser, html, hidden } = await openScreen({ role: "delegate" });
+    expect(box(html, "send")).toMatch(/disabled/);
+    expect(html).toContain("Send email after you approve each one");
+    expect(html).toContain("Not available for this account");
+    expect(box(html, "write")).not.toMatch(/disabled/);
+    expect(html).toContain("Partly turned off for this account"); // delegates cannot write calendars
+    expect(await expectNothing(worker, await browser.post([...hidden, ["level", "send"], ALLOW]), 400)).toContain("does not have");
+  });
+
+  it("checks the account again when the answer arrives", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    worker.setAccount("delegate");
+    _resetCache();
+    await expectNothing(worker, await browser.post([...hidden, ["level", "send"], ALLOW]), 400);
+
+    const second = await openScreen();
+    Object.assign(second.worker.env, { ALLOWED_USERS: "other@example.com" });
+    const target = leaveTarget(await (await second.browser.post([...second.hidden, ALLOW])).text());
+    expect(target.searchParams.get("error")).toBe("access_denied");
+    expect(target.searchParams.has("code")).toBe(false);
+  });
+
+  it("has no script, no link and no frame, and posts only to this site", async () => {
+    const { response, html } = await openScreen({}, `<a href="https://evil.example">x</a><script>1</script>`);
+    expect(html).not.toMatch(/<script|<a[\s>]|<iframe|<img|javascript:/i);
+    expect(html).toContain("&lt;script&gt;");
+    const csp = response.headers.get("Content-Security-Policy")!;
+    for (const rule of ["default-src 'none'", "script-src 'none'", "form-action 'self'", "frame-ancestors 'none'", "base-uri 'none'"]) expect(csp).toContain(rule);
+  });
+
+  it("names a loopback app as an app on this computer, without anything else from the address", async () => {
+    const worker = await makeWorker();
+    const id = await worker.register("CLI", "http://127.0.0.1/callback");
+    const html = await (await worker.browser().signIn(await worker.authorizePath(id, { redirect_uri: "http://127.0.0.1:53187/callback" }))).text();
+    expect(html).toContain("<dd>127.0.0.1:53187 (an app on this computer)</dd>");
+    expect(html).not.toContain("/callback");
+  });
+});
+
+describe("the client name", () => {
+  it.each([
+    ["Example\u202Egnp.exe", "Examplegnp.exe"],
+    ["\u2066A\u2069 \u200Bpp\u0000\u0007", "A pp"],
+    ["line one\r\n\tline two\u2028three", "line one line two three"],
+    ["\u200E\u200F \n", "An app without a name"],
+    [{ toString: "x" }, "An app without a name"],
+    [undefined, "An app without a name"],
+    ["名前 アプリ é", "名前 アプリ é"],
+  ])("cleans %j", (name, expected) => expect(cleanClientName(name)).toBe(expected));
+
+  it("limits the length by characters and shows the cleaned name", async () => {
+    expect([...cleanClientName("😀".repeat(500))]).toHaveLength(61);
+    const { html } = await openScreen({}, `\u202E${"W".repeat(5000)}`);
+    expect(html).toContain(`<bdi>${"W".repeat(60)}…</bdi>`);
+    expect(html).not.toContain("\u202E");
+    expect(html).not.toContain("W".repeat(61));
+  });
+});
+
+describe("answers", () => {
+  it("Allow gives the client a one-time code that needs its verifier", async () => {
+    const { worker, browser, clientId, hidden } = await openScreen();
+    const answer = await browser.post([...hidden, ["level", "write"], ALLOW]);
+    const target = leaveTarget(await answer.text());
+    expect(target.origin + target.pathname).toBe(REDIRECT);
+    expect(target.searchParams.get("state")).toBe("a:b");
+    const code = target.searchParams.get("code")!;
+    expect((await redeem(worker, clientId, code, { code_verifier: "wrong" })).status).toBe(400);
+    expect((await redeem(worker, clientId, code, { redirect_uri: "https://claude.ai/other" })).status).toBe(400);
+    expect((await redeem(worker, clientId, code, { levels: "send", access_levels: "send" })).status).toBe(200);
+    expect((await redeem(worker, clientId, code)).status).toBe(400);
+    const session = [...worker.kv.store].find(([key]) => key.startsWith("refresh_token:"))![1];
+    expect(JSON.parse(session).levels).toEqual(["read", "write"]);
+  });
+
+  it("Cancel gives the client access_denied and nothing else", async () => {
+    const { browser, hidden } = await openScreen();
+    const target = leaveTarget(await (await browser.post([...hidden, ["level", "write"], ["decision", "cancel"]])).text());
+    expect(target.origin + target.pathname).toBe(REDIRECT);
+    expect(Object.fromEntries(target.searchParams)).toEqual({
+      error: "access_denied", error_description: "The user did not allow access", state: "a:b",
+    });
+  });
+
+  it.each(FLOWS)("Switch user ends the Access session and starts the same request again (%s)", async (flow) => {
+    const worker = await makeWorker();
+    const browser = worker.browser();
+    const html = await (await browser.signIn(await startPath(worker, flow))).text();
+    const hidden = hiddenFields(html);
+    const target = leaveTarget(await (await browser.post([...hidden, ["decision", "switch"]])).text());
+    expect(target.origin + target.pathname).toBe("https://example-team.cloudflareaccess.com/cdn-cgi/access/logout");
+    const next = new URL(target.searchParams.get("returnTo")!);
+    expect(next.origin).toBe(target.origin);
+
+    Object.assign(worker.env, { ALLOWED_USERS: `${OWNER},second@example.com` });
+    worker.access.email = "second@example.com";
+    const again = await (await browser.open(worker.signedIn(next.toString()))).text();
+    expect(again).toContain("second@example.com");
+    expect(hiddenFields(again)[1]).toEqual(hidden[1]); // the same client
+    expect(hiddenFields(again)[0]).not.toEqual(hidden[0]);
+    expect((await browser.post([...hidden, ALLOW])).status).toBe(400); // the first page is used up
+  });
+
+  it("shows a code to copy when the client has no redirect address", async () => {
+    const worker = await makeWorker();
+    const browser = worker.browser();
+    const html = await (await browser.signIn(`/mcp/authorize?${new URLSearchParams({ client_id: "cli", redirect_uri: "urn:ietf:wg:oauth:2.0:oob" })}`)).text();
+    expect(html).toContain("A code is shown here");
+    const done = await (await browser.post([...hiddenFields(html), ALLOW])).text();
+    expect(done).toMatch(/id="authCode">[0-9a-f]{64}</);
+  });
+
+  it("does not tell the client which other person signed in", async () => {
+    const worker = await makeWorker();
+    worker.access.email = "stranger@example.com";
+    const response = await worker.browser().signIn(await startPath(worker, "client"));
+    const target = new URL(response.headers.get("Location")!);
+    expect(target.searchParams.get("error")).toBe("access_denied");
+    expect(target.toString()).not.toContain("stranger");
+  });
+});
+
+describe("the form accepts only the page's own answer, once", () => {
+  it("refuses a replay, and gives two answers at the same moment one code", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    const both = await Promise.all([browser.post([...hidden, ALLOW]), browser.post([...hidden, ALLOW])]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 400]);
+    await expectNothing(worker, await browser.post([...hidden, ALLOW]), 400);
+  });
+
+  it.each([
+    ["an unknown level", [["level", "admin"]]],
+    ["a level that has no box to tick", [["level", "read"]]],
+    ["a level twice", [["level", "write"], ["level", "write"]]],
+    ["several levels in one field", [["level", "write,send"]]],
+    ["a new field", [["levels", "send"]]],
+    ["a second decision", [["decision", "cancel"]]],
+  ] as [string, [string, string][]][])("refuses %s, and the page is used up", async (_name, extra) => {
+    const { worker, browser, hidden } = await openScreen();
+    await expectNothing(worker, await browser.post([...hidden, ...extra, ALLOW]), 400);
+    await expectNothing(worker, await browser.post([...hidden, ALLOW]), 400);
+  });
+
+  it("refuses a page of one client for another client", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    const other = await worker.register("Other App");
+    await expectNothing(worker, await browser.post([hidden[0], ["client", other], ALLOW]), 400);
+  });
+
+  it("refuses a missing, made-up or expired page", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    await expectNothing(worker, await browser.post([hidden[1], ALLOW]), 400);
+    await expectNothing(worker, await browser.post([["request", "0".repeat(64)], hidden[1], ALLOW]), 400);
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 11 * 60_000 });
+    try {
+      await expectNothing(worker, await browser.post([...hidden, ALLOW]), 400);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("refuses another browser, without using up the page", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    const other = worker.browser();
+    await expectNothing(worker, await other.post([...hidden, ALLOW]), 403);
+    await other.open("/get-token"); // now it has an id of its own
+    await expectNothing(worker, await other.post([...hidden, ALLOW]), 403);
+    expect((await browser.post([...hidden, ALLOW])).status).toBe(200);
+  });
+
+  it.each([
+    ["another site", { Origin: "https://evil.example", "Sec-Fetch-Site": "cross-site" }],
+    ["another site that claims to be the same", { Origin: "https://evil.example", "Sec-Fetch-Site": "same-origin" }],
+    ["a sister site", { Origin: "https://other.worker.example", "Sec-Fetch-Site": "same-site" }],
+    ["the same host without TLS", { Origin: ORIGIN.replace("https", "http") }],
+    ["a sandboxed frame", { Origin: "null", "Sec-Fetch-Site": "cross-site" }],
+    ["an unnamed place", {}],
+  ])("refuses a post from %s", async (_name, headers) => {
+    const { worker, browser, hidden } = await openScreen();
+    await expectNothing(worker, await browser.post([...hidden, ALLOW], headers as Record<string, string>), 403);
+  });
+
+  it("accepts a browser that names this origin", async () => {
+    const { browser, hidden } = await openScreen();
+    expect((await browser.post([...hidden, ALLOW], { Origin: ORIGIN })).status).toBe(200);
+  });
+
+  it("is not a GET and not another media type", async () => {
+    const { worker, browser, hidden } = await openScreen();
+    expect((await browser.open(`/mcp/consent?${new URLSearchParams([...hidden, ALLOW])}`)).status).toBe(404);
+    await expectNothing(worker, await browser.post([...hidden, ALLOW], { Origin: ORIGIN, "Content-Type": "text/plain" }), 415);
+  });
+
+  it("cannot be skipped: the page's value is no authorization code", async () => {
+    const { worker, clientId, hidden } = await openScreen();
+    for (const code of [hidden[0][1], `consent:${hidden[0][1]}`]) expect((await redeem(worker, clientId, code)).status).toBe(400);
+  });
+});
+
+describe("sign-in stays in the browser that started it", () => {
+  it("sets one __Host- cookie, shared by tabs, and stores only its hash", async () => {
+    const worker = await makeWorker();
+    const browser = worker.browser();
+    const first = await browser.open("/get-token");
+    const [cookie] = first.headers.getSetCookie();
+    expect(first.headers.getSetCookie()).toHaveLength(1);
+    expect(cookie).toMatch(/^__Host-fm_browser=[0-9a-f]{64}; HttpOnly; Secure; SameSite=Lax; Path=\/; Max-Age=\d+$/);
+    const id = browser.cookies.get("__Host-fm_browser")!;
+    const second = await browser.open(await startPath(worker, "client"));
+    expect(browser.cookies.get("__Host-fm_browser")).toBe(id);
+    const records = [...worker.kv.store].filter(([key]) => /state:/.test(key)).map(([, value]) => value);
+    expect(records).toHaveLength(2);
+    for (const record of records) {
+      expect(record).not.toContain(id);
+      expect(JSON.parse(record).browser).toBe(await hashToken(id));
+    }
+    for (const start of [second, first]) expect((await browser.open(worker.signedIn(start.headers.get("Location")!))).status).toBe(200);
+  });
+
+  it.each(FLOWS)("refuses the callback in another browser, and still accepts the right one (%s)", async (flow) => {
+    const worker = await makeWorker();
+    const browser = worker.browser();
+    const callback = worker.signedIn((await browser.open(await startPath(worker, flow))).headers.get("Location")!);
+    const other = worker.browser();
+    await expectNothing(worker, await other.open(callback), 400);
+    await other.open("/get-token");
+    await expectNothing(worker, await other.open(callback), 400);
+    expect(worker.access.exchanges).toBe(0);
+    expect((await browser.open(callback)).status).toBe(200);
+    await expectNothing(worker, await browser.open(callback), 400); // one use
+  });
+
+  it("does not finish one kind of sign-in at the callback of the other", async () => {
+    const worker = await makeWorker();
+    const browser = worker.browser();
+    const callback = worker.signedIn((await browser.open("/get-token")).headers.get("Location")!);
+    await expectNothing(worker, await browser.open(callback.replace("/get-token/callback", "/mcp/callback")), 400);
+  });
+
+  it.each(FLOWS)("sends Access a new nonce and S256 challenge each time, and refuses the code of another sign-in (%s)", async (flow) => {
+    for (const pkce of [true, false]) {
+      const worker = await makeWorker();
+      worker.access.pkce = pkce;
+      const browser = worker.browser();
+      const path = await startPath(worker, flow);
+      const [mine, other] = [await browser.open(path), await browser.open(path)].map((r) => r.headers.get("Location")!);
+      const asked = [mine, other].map((l) => new URL(l).searchParams);
+      expect(asked[0].get("nonce")).toMatch(/^[0-9a-f]{64}$/);
+      expect(asked[0].get("nonce")).not.toBe(asked[1].get("nonce"));
+      expect(asked[0].get("code_challenge")).not.toBe(asked[1].get("code_challenge"));
+      const mixed = new URL(worker.signedIn(other), ORIGIN);
+      mixed.searchParams.set("state", asked[0].get("state")!);
+      const answer = await browser.open(mixed.pathname + mixed.search);
+      expect(await answer.text() + (answer.headers.get("Location") ?? "")).not.toContain("wants to access");
+      if (flow === "client") expect(new URL(answer.headers.get("Location")!).searchParams.get("error")).toBe("server_error");
+      else expect(answer.status).toBe(400);
+    }
+  });
+
+  it.each([
+    ["no nonce", { nonce: false }, /no nonce/],
+    ["an unsigned ID token", { unsigned: true }, /unsupported alg/],
+    ["a person who is not allowed", { email: "stranger@example.com" }, /not allowed/],
+  ])("refuses %s from Access", async (_name, access, reason) => {
+    const worker = await makeWorker();
+    Object.assign(worker.access, access);
+    expect(await expectNothing(worker, await worker.browser().signIn("/get-token"), 400)).toMatch(reason);
+  });
+
+  it("refuses a sign-in that the version before this one started", async () => {
+    const worker = await makeWorker();
+    worker.kv.store.set("direct-token-state:old", "{}");
+    worker.kv.store.set("state:old", JSON.stringify({ client_id: "c", redirect_uri: REDIRECT, expires_at: new Date(Date.now() + 60_000).toISOString() }));
+    for (const path of ["/get-token/callback", "/mcp/callback"]) await expectNothing(worker, await worker.browser().open(`${path}?code=c&state=old`), 400);
+    expect(worker.access.exchanges).toBe(0);
+  });
+});
+
+it("every answer of the sign-in stays private", async () => {
+  const { worker, browser, hidden, response } = await openScreen();
+  const failing = await makeWorker();
+  failing.kv.get.mockRejectedValue(new Error("KV is down"));
+  const pages: [string, Response][] = [
+    ["screen", response],
+    ["allow", await browser.post([...hidden, ALLOW])],
+    ["replay", await browser.post([...hidden, ALLOW])],
+    ["forbidden", await browser.post([...hidden, ALLOW], {})],
+    ["get-token screen", await browser.signIn("/get-token")],
+    ["Access error", await browser.open("/mcp/callback?error=access_denied")],
+    ["no code", await browser.open("/get-token/callback")],
+    ["bad authorize", await browser.open("/mcp/authorize")],
+    ["unknown approval", await browser.open("/approve/send/none")],
+    ["crash", await failing.call("/mcp/callback?code=c&state=s")],
+  ];
+  for (const [name, page] of pages) {
+    expect(page.headers.get("Cross-Origin-Opener-Policy"), name).toBe("same-origin");
+    expect(page.headers.get("X-Frame-Options"), name).toBe("DENY");
+    expect(page.headers.get("Content-Security-Policy"), name).toContain("frame-ancestors 'none'");
+  }
+  const redirect = await browser.open("/get-token");
+  expect(redirect.status).toBe(302);
+  for (const [name, answer] of [...pages, ["redirect", redirect] as const]) {
+    expect(answer.headers.get("Cache-Control"), name).toBe("no-store");
+    expect(answer.headers.get("Referrer-Policy"), name).toBe("no-referrer");
+    expect(answer.headers.get("Access-Control-Allow-Origin"), name).toBeNull();
+  }
+});

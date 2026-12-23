@@ -1,6 +1,5 @@
 import type { JmapClient } from "./jmap-client";
-import { isUserAllowed } from "./oauth-utils";
-import { getPermissionsConfig, getUserConfig, isToolAllowed } from "./permissions";
+import { authorizeLaterUse } from "./access-levels";
 import {
   claimSendApproval,
   completeSendApproval,
@@ -50,13 +49,10 @@ export async function executeApprovedSend(
   // cannot have sent anything; failures after it might have.
   let claimed = false;
   try {
-    if (!isUserAllowed(userLogin, env.ALLOWED_USERS || "")) {
-      return await decline("permission", "User is no longer authorized to send.");
-    }
-    const permissions = await getPermissionsConfig(env.OAUTH_KV);
-    const userConfig = getUserConfig(permissions, userLogin);
-    const allowed = isToolAllowed(
-      userConfig,
+    // The rights of the connection that asked for the send, as they are now.
+    const allowed = await authorizeLaterUse(
+      env,
+      { grantId: record.grantId, userLogin },
       record.toolName,
       record.toolName === "reply_to_email" || record.toolName === "forward_email" ? { sendImmediately: true } : undefined,
     );

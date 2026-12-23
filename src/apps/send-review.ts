@@ -10,7 +10,7 @@
  * `srcdoc` iframe.
  */
 
-import { approvalUrl, getSendApproval, type SendApprovalRecord } from "../send-approval";
+import { approvalUrl, getSendApproval, ownsApproval, type SendApprovalRecord } from "../send-approval";
 import { buildEmailPreviewDocument } from "../email-preview";
 import { inlineReplyApprovalEnabled } from "../inline-approval";
 import type { ToolContext } from "../tools";
@@ -43,10 +43,8 @@ export async function buildSendReviewView(
   /** Whether this request's client has `ui_approve_send` registered. */
   options: { inlineApprovalEnabled?: boolean } = {},
 ): Promise<SendReviewView | null> {
-  const currentUser = ctx.getCurrentUser();
-  if (!currentUser) return null;
   const record = await getSendApproval(ctx.env, approvalId);
-  if (!record || record.userLogin.toLowerCase() !== currentUser.toLowerCase()) return null;
+  if (!record || !ownsApproval(ctx, record)) return null;
 
   const view: SendReviewView = {
     approvalId: record.id,

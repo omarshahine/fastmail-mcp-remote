@@ -69,6 +69,7 @@ function testEnv(): Env {
     ALLOWED_USERS: "sender@example.com",
     WORKER_URL: "https://mail.example.test",
     SEND_APPROVALS: approvalNamespace(),
+    INLINE_REPLY_APPROVAL: "trust-client",
   } as unknown as Env;
 }
 

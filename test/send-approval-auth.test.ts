@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { JmapClient } from "../src/jmap-client";
+import { hashToken } from "../src/oauth-utils";
 import { _resetCache } from "../src/permissions";
 import { createSendApproval, decideSendApproval, digestSendSnapshot, getSendApproval, type SendApprovalSnapshot } from "../src/send-approval";
 import { handleSendApprovalDecision } from "../src/send-approval-auth";
 import { approvalNamespace } from "./helpers/approval-store";
 
 const USER = "sender@example.com";
+const BROWSER_ID = "a".repeat(64);
+const PAGE_HEADERS = { Origin: "https://worker.example.test", Cookie: `__Host-fm_browser=${BROWSER_ID}` };
 
 const snapshot: SendApprovalSnapshot = {
   blobId: "raw-message-1",
@@ -44,9 +47,9 @@ async function setup() {
   let n = 0;
   const approve = async (decision = "approve") => {
     const token = `form-${++n}`;
-    forms.set(`send-approval-form:${token}`, JSON.stringify({ approvalId: record.id, userLogin: USER }));
+    forms.set(`send-approval-form:${token}`, JSON.stringify({ approvalId: record.id, userLogin: USER, browser: await hashToken(BROWSER_ID) }));
     const body = new URLSearchParams({ token, decision });
-    const request = new Request("https://worker.example.test/approve/send/" + record.id, { method: "POST", body });
+    const request = new Request("https://worker.example.test/approve/send/" + record.id, { method: "POST", body, headers: PAGE_HEADERS });
     const response = await handleSendApprovalDecision(env, request, record.id);
     return { response, html: await response.text() };
   };
@@ -59,12 +62,12 @@ describe("approval page outcomes", () => {
 
   it("refuses an existing review form after the user leaves the allowlist", async () => {
     const { env, record, forms } = await setup();
-    forms.set("send-approval-form:pending-review", JSON.stringify({ approvalId: record.id, userLogin: USER }));
+    forms.set("send-approval-form:pending-review", JSON.stringify({ approvalId: record.id, userLogin: USER, browser: await hashToken(BROWSER_ID) }));
     Object.assign(env, { ALLOWED_USERS: "other@example.com" });
     const lookup = vi.spyOn(JmapClient.prototype, "getDraftApprovalSnapshot");
     const submit = vi.spyOn(JmapClient.prototype, "submitDraft");
     const response = await handleSendApprovalDecision(env, new Request(`https://worker.example.test/approve/send/${record.id}`, {
-      method: "POST", body: new URLSearchParams({ token: "pending-review", decision: "approve" }),
+      method: "POST", headers: PAGE_HEADERS, body: new URLSearchParams({ token: "pending-review", decision: "approve" }),
     }), record.id);
     const html = await response.text();
     expect(response.status).toBe(403);

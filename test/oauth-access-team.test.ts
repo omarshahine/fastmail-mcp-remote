@@ -5,7 +5,7 @@ import {
 	handleGetToken,
 	handleGetTokenCallback,
 } from '../src/oauth-handler';
-import { getAccessBaseUrl, resolveAccessTeamName } from '../src/oauth-utils';
+import { getAccessBaseUrl, hashToken, resolveAccessTeamName } from '../src/oauth-utils';
 import { handleSendApprovalCallback } from '../src/send-approval-auth';
 
 const TEAM_NAME = 'example-team';
@@ -123,7 +123,10 @@ describe.each([
 	);
 });
 
-describe('callbacks use only the configured Access team', () => {
+describe('callbacks use only the configured Access team', async () => {
+	const BROWSER_ID = 'ab'.repeat(32);
+	const proof = { browser: await hashToken(BROWSER_ID), nonce: 'n', code_verifier: 'v' };
+	const fromBrowser = (url: URL) => new Request(url, { headers: { Cookie: `__Host-fm_browser=${BROWSER_ID}` } });
 	// State written by an older version could still carry a team_name.
 	const legacyState = {
 		client_id: 'cli',
@@ -133,6 +136,7 @@ describe('callbacks use only the configured Access team', () => {
 		code_challenge_method: null,
 		expires_at: new Date(Date.now() + 60_000).toISOString(),
 		team_name: 'attacker',
+		...proof,
 	};
 
 	it('handleCallback exchanges the code with the configured team, not the stored one', async () => {
@@ -140,7 +144,7 @@ describe('callbacks use only the configured Access team', () => {
 		const kv = makeKv({ 'state:s1': JSON.stringify(legacyState) });
 		const url = new URL('https://worker.example/mcp/callback?code=abc&state=s1');
 
-		await handleCallback(new Request(url), makeEnv(kv), url);
+		await handleCallback(fromBrowser(url), makeEnv(kv), url);
 
 		expect(fetchedHosts(fetchMock)).toEqual([CONFIGURED_HOST]);
 	});
@@ -150,29 +154,30 @@ describe('callbacks use only the configured Access team', () => {
 		const kv = makeKv({ 'state:s1': JSON.stringify(legacyState) });
 		const url = new URL('https://worker.example/mcp/callback?code=abc&state=s1');
 
-		const response = await handleCallback(new Request(url), makeEnv(kv, null), url);
+		const response = await handleCallback(fromBrowser(url), makeEnv(kv, null), url);
 
-		// Errors after state validation redirect back to the client with error=.
-		expect(new URL(response.headers.get('Location')!).searchParams.get('error')).toBe('server_error');
+		// This client has no redirect address, so the error is shown on a page.
+		expect(response.status).toBe(400);
+		expect(await response.text()).toContain('ACCESS_TEAM_NAME');
 		expect(fetchMock).not.toHaveBeenCalled();
 	});
 
 	it('handleGetTokenCallback exchanges the code with the configured team, not the stored one', async () => {
 		const fetchMock = stubAccessFetch();
-		const kv = makeKv({ 'direct-token-state:s2': JSON.stringify({ team_name: 'attacker' }) });
+		const kv = makeKv({ 'direct-token-state:s2': JSON.stringify({ team_name: 'attacker', redirect_uri: null, expires_at: legacyState.expires_at, ...proof }) });
 		const url = new URL('https://worker.example/get-token/callback?code=abc&state=s2');
 
-		await handleGetTokenCallback(new Request(url), makeEnv(kv), url);
+		await handleGetTokenCallback(fromBrowser(url), makeEnv(kv), url);
 
 		expect(fetchedHosts(fetchMock)).toEqual([CONFIGURED_HOST]);
 	});
 
 	it('handleGetTokenCallback sends nothing when ACCESS_TEAM_NAME is unset', async () => {
 		const fetchMock = stubAccessFetch();
-		const kv = makeKv({ 'direct-token-state:s2': JSON.stringify({ team_name: 'attacker' }) });
+		const kv = makeKv({ 'direct-token-state:s2': JSON.stringify({ team_name: 'attacker', redirect_uri: null, expires_at: legacyState.expires_at, ...proof }) });
 		const url = new URL('https://worker.example/get-token/callback?code=abc&state=s2');
 
-		const response = await handleGetTokenCallback(new Request(url), makeEnv(kv, null), url);
+		const response = await handleGetTokenCallback(fromBrowser(url), makeEnv(kv, null), url);
 
 		expect(response.status).toBeGreaterThanOrEqual(400);
 		expect(fetchMock).not.toHaveBeenCalled();
@@ -181,11 +186,11 @@ describe('callbacks use only the configured Access team', () => {
 	it('handleSendApprovalCallback exchanges the code with the configured team, not the stored one', async () => {
 		const fetchMock = stubAccessFetch();
 		const kv = makeKv({
-			'send-approval-auth:s3': JSON.stringify({ approvalId: 'a1', userLogin: 'allowed@example.com', teamName: 'attacker' }),
+			'send-approval-auth:s3': JSON.stringify({ approvalId: 'a1', userLogin: 'allowed@example.com', teamName: 'attacker', ...proof }),
 		});
 		const url = new URL('https://worker.example/mcp/callback?code=abc&state=s3');
 
-		await handleSendApprovalCallback(makeEnv(kv), url);
+		await handleSendApprovalCallback(makeEnv(kv), fromBrowser(url), url);
 
 		expect(fetchedHosts(fetchMock)).toEqual([CONFIGURED_HOST]);
 	});
@@ -193,11 +198,11 @@ describe('callbacks use only the configured Access team', () => {
 	it('handleSendApprovalCallback sends nothing when ACCESS_TEAM_NAME is unset', async () => {
 		const fetchMock = stubAccessFetch();
 		const kv = makeKv({
-			'send-approval-auth:s3': JSON.stringify({ approvalId: 'a1', userLogin: 'allowed@example.com', teamName: 'attacker' }),
+			'send-approval-auth:s3': JSON.stringify({ approvalId: 'a1', userLogin: 'allowed@example.com', teamName: 'attacker', ...proof }),
 		});
 		const url = new URL('https://worker.example/mcp/callback?code=abc&state=s3');
 
-		const response = await handleSendApprovalCallback(makeEnv(kv, null), url);
+		const response = await handleSendApprovalCallback(makeEnv(kv, null), fromBrowser(url), url);
 
 		expect(response.status).toBeGreaterThanOrEqual(400);
 		expect(fetchMock).not.toHaveBeenCalled();
