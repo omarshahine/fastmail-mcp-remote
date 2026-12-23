@@ -21,9 +21,10 @@ import { z } from "zod";
 import { marked } from "marked";
 import { formatEmailAsMarkdown, htmlToMarkdown } from "./html-to-markdown";
 import { FastmailAuth } from "./fastmail-auth";
-import { JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
+import { allAttachments, JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
 import { ContactsCalendarClient } from "./contacts-calendar";
-import { getPermissionsConfig, getUserConfig, getVisibleTools, isToolAllowed, TOOL_CATEGORIES } from "./permissions";
+import { getPermissionsConfig, getUserConfig, TOOL_CATEGORIES } from "./permissions";
+import { authorizeTool, DOWNLOAD_PREFIX, visibleToolsFor, type Grant } from "./access-levels";
 import { markToolResult, markUntrustedText, isExternalDataTool, getDatamarkingPreamble } from "./prompt-guard";
 import { generateActionUrls } from "./action-urls";
 import { TOOL_ANNOTATIONS } from "./tool-annotations";
@@ -34,6 +35,7 @@ import {
   digestSendSnapshot,
   getSendApproval,
   getSendApprovalMode,
+  ownsApproval,
   type SendApprovalRecord,
   type SendApprovalRequestState,
 } from "./send-approval";
@@ -93,6 +95,8 @@ export interface GuardOptions {
 export interface ToolContext {
   env: Env;
   getCurrentUser: () => string | null;
+  /** The connection this request belongs to. What it prepares for later use is tied to it. */
+  grant?: Grant;
   getJmapClient: () => JmapClient;
   getContactsCalendarClient: () => ContactsCalendarClient;
   checkToolPermission: (
@@ -113,19 +117,18 @@ export interface ToolContext {
  */
 export function buildToolContext(
   env: Env,
-  userLogin: string,
+  grant: Grant,
   modernMcp?: ToolContext["modernMcp"],
   forceServerApproval = false,
 ): ToolContext {
   return {
     env,
-    getCurrentUser: () => userLogin,
+    getCurrentUser: () => grant.userLogin,
+    grant,
     getJmapClient: () => new JmapClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN })),
     getContactsCalendarClient: () => new ContactsCalendarClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN })),
     checkToolPermission: async (toolName, args) => {
-      const config = await getPermissionsConfig(env.OAUTH_KV);
-      const userConfig = getUserConfig(config, userLogin);
-      const result = isToolAllowed(userConfig, toolName, args);
+      const result = await authorizeTool(env, grant, toolName, args);
       if (!result.allowed) {
         return { content: [{ text: `Error: ${result.error}`, type: "text" }], isError: true };
       }
@@ -342,7 +345,7 @@ async function resumeSendApproval(
     return { content: [{ type: "text", text: "Email not sent. Approval state does not match this request." }], isError: true };
   }
   const record = await getSendApproval(ctx.env, state.approvalId);
-  if (!record || record.draftId !== state.draftId || record.payloadDigest !== state.payloadDigest) {
+  if (!record || !ownsApproval(ctx, record) || record.draftId !== state.draftId || record.payloadDigest !== state.payloadDigest) {
     return { content: [{ type: "text", text: "Email not sent. Approval state is invalid or expired." }], isError: true };
   }
   const url = approvalUrl(ctx.env, record.id);
@@ -388,6 +391,7 @@ async function prepareSendApproval(
     (await isInlineReplyEligible(client, snapshot));
   const record = await createSendApproval(ctx.env, {
     userLogin: currentUser,
+    ...(ctx.grant ? { grantId: ctx.grant.id } : {}),
     toolName,
     draftId,
     payloadDigest,
@@ -574,7 +578,7 @@ function extractForwardBlock(draft: any): { forwardText: string; forwardHtml: st
 
 /** The original email's attachments (including inline cid: images), re-referenced by blobId. */
 function forwardedAttachments(original: any) {
-  return (original.attachments || [])
+  return allAttachments(original)
     .filter((att: any) => att.blobId)
     .map((att: any) => ({
       blobId: att.blobId,
@@ -1288,7 +1292,7 @@ export function registerAllTools(
 
         const currentUser = ctx.getCurrentUser();
         const record = currentUser ? await getSendApproval(ctx.env, approvalId) : null;
-        if (!currentUser || !record || record.userLogin.toLowerCase() !== currentUser.toLowerCase()) {
+        if (!currentUser || !record || !ownsApproval(ctx, record)) {
           return sendToolError("Approval not found.");
         }
         // Eligibility is fixed at creation, so the kill switch is re-checked here:
@@ -1654,12 +1658,13 @@ export function registerAllTools(
 
           const token = crypto.randomUUID();
           await ctx.env.OAUTH_KV.put(
-            `download:${token}`,
+            DOWNLOAD_PREFIX + token,
             JSON.stringify({
               downloadUrl: metadata.downloadUrl,
               filename,
               mimeType: metadata.mimeType,
               size: metadata.size,
+              ...(ctx.grant ? { owner: { grantId: ctx.grant.id, userLogin: ctx.grant.userLogin } } : {}),
             }),
             { expirationTtl: 300 },
           );
@@ -2117,7 +2122,7 @@ export function registerAllTools(
   if (shouldRegister("create_calendar_event")) {
     server.tool(
       "create_calendar_event",
-      "Create a new calendar event",
+      "Create a new calendar event. With participants it also needs the Send access level, because guests can get an invitation by email.",
       {
         calendarId: z.string().describe("ID of the calendar to create the event in"),
         title: z.string().describe("Event title"),
@@ -2171,8 +2176,12 @@ export function registerAllTools(
         const denied = await ctx.checkToolPermission("generate_email_action_urls");
         if (denied) return denied;
 
+        if (!ctx.grant) throw new Error("Authenticated connection is unavailable");
         const workerUrl = ctx.env.WORKER_URL;
-        const urls = await generateActionUrls(emailIds, archiveMailboxId, workerUrl, ctx.env.ACTION_SIGNING_KEY, ctx.env.OAUTH_KV);
+        const urls = await generateActionUrls(emailIds, archiveMailboxId, workerUrl, ctx.env.ACTION_SIGNING_KEY, ctx.env.OAUTH_KV, {
+          grantId: ctx.grant.id,
+          userLogin: ctx.grant.userLogin,
+        });
         return {
           content: [{ text: JSON.stringify(urls), type: "text" }],
         };
@@ -2194,9 +2203,8 @@ export function registerAllTools(
         const currentUser = ctx.getCurrentUser();
         if (currentUser) {
           const config = await getPermissionsConfig(ctx.env.OAUTH_KV);
-          const userConfig = getUserConfig(config, currentUser);
-          toolsVisible = getVisibleTools(userConfig);
-          userRole = userConfig.role;
+          userRole = getUserConfig(config, currentUser).role;
+          toolsVisible = await visibleToolsFor(ctx.env, ctx.grant ?? { userLogin: currentUser });
         } else {
           toolsVisible = new Set(Object.keys(TOOL_CATEGORIES));
         }
@@ -2274,6 +2282,8 @@ export function registerAllTools(
           capabilities: Object.keys(session.capabilities),
           authenticatedUser: currentUser || "authenticated via OAuth",
           role: userRole,
+          // Absent on a connection made before access levels existed.
+          ...(ctx.grant?.levels ? { accessLevels: ctx.grant.levels } : {}),
         };
 
         return {

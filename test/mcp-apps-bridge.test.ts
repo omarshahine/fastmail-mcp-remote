@@ -320,7 +320,7 @@ describe("MCP Apps registration plumbing", () => {
     const codec = { mint: vi.fn(), verify: vi.fn() } as any;
     const server = createFastmailMcpServer({
       env: { ACTION_SIGNING_KEY: "00".repeat(32) } as Env,
-      userLogin: "user@example.com",
+      grant: { id: "grant-1", userLogin: "user@example.com" },
       requestStateCodec: codec,
       apps: true,
     });

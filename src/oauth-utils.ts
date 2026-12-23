@@ -3,11 +3,15 @@
  * Adapted from travel-hub for KV storage instead of D1
  */
 
+import type { AccessLevel } from './access-levels';
+import type { SignInProof } from './access-signin';
+
 // Configuration
 // Add allowed user emails here (lowercase)
 // ALLOWED_USERS is now configured via environment variable
 // Set ALLOWED_USERS in wrangler.jsonc as comma-separated emails
 export const STATE_TTL_SECONDS = 600; // 10 minutes
+export const CONSENT_TTL_SECONDS = 600; // 10 minutes to choose on the access screen
 export const CODE_TTL_SECONDS = 60; // 1 minute
 export const TOKEN_TTL_SECONDS = 86400 * 30; // 30 days
 export const CLIENT_TTL_SECONDS = 86400 * 90; // 90 days — bounds unauthenticated /register growth
@@ -120,6 +124,7 @@ export interface AccessIdTokenClaims {
 	aud: string | string[];
 	exp: number;
 	iat?: number;
+	nonce?: string;
 }
 
 interface AccessJsonWebKey extends JsonWebKey {
@@ -277,6 +282,7 @@ export async function verifyAccessIdToken(
 		aud,
 		exp,
 		iat,
+		nonce: typeof payload.nonce === 'string' ? payload.nonce : undefined,
 	};
 }
 
@@ -354,22 +360,43 @@ export async function verifyCodeChallenge(verifier: string, challenge: string, m
 }
 
 // KV data types
-export interface OAuthStateData {
+/** What a client (or the /get-token page) asked for, before anyone signed in. */
+export interface AccessRequest {
 	client_id: string;
-	redirect_uri: string;
+	/** As registered. Untrusted: clean it before it is shown. */
+	client_name: string | null;
+	/** Null for /get-token, which shows the token on its own page. */
+	redirect_uri: string | null;
+	client_state: string | null;
 	scope: string;
 	code_challenge: string | null;
 	code_challenge_method: string | null;
+}
+
+export interface OAuthStateData extends AccessRequest, SignInProof {
 	expires_at: string;
-	team_name?: string | null;
+}
+
+/** A signed-in person who has not chosen yet. One use, like a code. */
+export interface ConsentRecord extends AccessRequest {
+	kind: 'consent';
+	user_id: string;
+	user_login: string;
+	browser: string;
+	/** The screen showed Read as available. */
+	read_offered: boolean;
+	expires_at: string;
 }
 
 export interface OAuthCodeData {
 	client_id: string;
+	client_name?: string | null;
 	user_id: string;
 	user_login: string;
 	user_email: string;
 	scope: string | null;
+	/** Chosen on the access screen. A code without levels is refused. */
+	levels: AccessLevel[];
 	redirect_uri: string;
 	code_challenge: string | null;
 	code_challenge_method: string | null;
@@ -389,6 +416,8 @@ export interface OAuthTokenData {
 	user_id: string;
 	user_login: string;
 	scope: string | null;
+	/** Absent only on a grant made before levels existed. See access-levels.ts. */
+	levels?: AccessLevel[];
 	expires_at: string;
 	/** Shared revocation record. Missing on legacy access tokens, which must renew or reauthenticate. */
 	refresh_token_hash?: string;
@@ -410,6 +439,8 @@ export interface OAuthRefreshTokenData {
 	user_id: string;
 	user_login: string;
 	scope: string | null;
+	/** Absent only on a grant made before levels existed. See access-levels.ts. */
+	levels?: AccessLevel[];
 	access_token_hash: string;
 	created_at: string;
 	last_used_at?: string;
@@ -490,6 +521,37 @@ export async function slideClientRegistrationTtl(
 	}
 }
 
+/**
+ * KV names of a grant's records. A grant with access levels has names of its
+ * own: a version from before levels does not find it and refuses it, instead of
+ * giving it the full rights of the account after a rollback.
+ */
+export function grantKeys(hasLevels: boolean): { access: string; session: string } {
+	return hasLevels
+		? { access: 'level_token:', session: 'level_session:' }
+		: { access: 'token:', session: 'refresh_token:' };
+}
+
+async function readGrantRecord<T extends { levels?: unknown }>(
+	kv: KVNamespace,
+	kind: 'access' | 'session',
+	hash: string,
+): Promise<{ key: string; data: T } | null> {
+	for (const hasLevels of [true, false]) {
+		const key = grantKeys(hasLevels)[kind] + hash;
+		const data = await kv.get<T>(key, 'json');
+		// Under a levels name, a record without levels is damaged: no rights.
+		if (data) return { key, data: hasLevels && data.levels === undefined ? { ...data, levels: [] } : data };
+	}
+	return null;
+}
+
+/** The session record behind a grant, or null when it is gone or revoked. */
+export async function readSession(kv: KVNamespace, sessionHash: string): Promise<OAuthRefreshTokenData | null> {
+	const session = (await readGrantRecord<OAuthRefreshTokenData>(kv, 'session', sessionHash))?.data;
+	return session && !session.revoked ? session : null;
+}
+
 // Validate access token (KV-based) with sliding window renewal.
 // Each successful validation extends the token TTL by TOKEN_TTL_SECONDS,
 // so tokens only expire if unused for 30 consecutive days.
@@ -510,20 +572,29 @@ export async function validateAccessToken(
 	token: string,
 	allowedUsers: string,
 	defer?: DeferWork
-): Promise<{ user_id: string; user_login: string; scope: string | null; expiresAt: string } | null> {
+): Promise<{
+	user_id: string;
+	user_login: string;
+	scope: string | null;
+	expiresAt: string;
+	/** The session record's hash: identifies the grant. */
+	grantId: string;
+	/** As stored on the grant. Read it with parseLevels. */
+	levels?: unknown;
+} | null> {
 	const tokenHash = await hashToken(token);
-	const data = await kv.get<OAuthTokenData>(`token:${tokenHash}`, 'json');
-
-	if (!data || isExpired(data.expires_at)) {
+	const stored = await readGrantRecord<OAuthTokenData>(kv, 'access', tokenHash);
+	if (!stored || isExpired(stored.data.expires_at)) {
 		return null;
 	}
+	const { key: tokenKey, data } = stored;
 
 	// ALLOWED_USERS is the deployment's immediate revocation control. Check it
 	// before either sliding TTL so a removed identity cannot keep its bearer
 	// token or client registration alive through continued use.
 	if (!isUserAllowed(data.user_login, allowedUsers)) {
 		try {
-			await kv.delete(`token:${tokenHash}`);
+			await kv.delete(tokenKey);
 		} catch (e) {
 			console.warn(`[oauth] Failed to delete token for unauthorized user (non-fatal): ${e}`);
 		}
@@ -534,9 +605,10 @@ export async function validateAccessToken(
 	// session kill switch. Never slide a bearer whose session is gone or revoked.
 	// Old unlinked bearers cannot be safely assigned to a family; fail closed.
 	if (!data.refresh_token_hash) return null;
-	const session = await kv.get<OAuthRefreshTokenData>(`refresh_token:${data.refresh_token_hash}`, 'json');
-	if (!session || session.revoked || session.client_id !== data.client_id ||
-		session.user_id !== data.user_id || session.user_login !== data.user_login || session.scope !== data.scope) {
+	const session = await readSession(kv, data.refresh_token_hash);
+	if (!session || session.client_id !== data.client_id ||
+		session.user_id !== data.user_id || session.user_login !== data.user_login || session.scope !== data.scope ||
+		JSON.stringify(session.levels) !== JSON.stringify(data.levels)) {
 		return null;
 	}
 
@@ -546,7 +618,7 @@ export async function validateAccessToken(
 	try {
 		data.expires_at = getExpiresAt(TOKEN_TTL_SECONDS);
 		if (slideClient) data.client_ttl_slid_at = new Date().toISOString();
-		await kv.put(`token:${tokenHash}`, JSON.stringify(data), {
+		await kv.put(tokenKey, JSON.stringify(data), {
 			expirationTtl: TOKEN_TTL_SECONDS,
 		});
 	} catch (e) {
@@ -564,6 +636,8 @@ export async function validateAccessToken(
 		user_login: data.user_login,
 		scope: data.scope,
 		expiresAt: data.expires_at,
+		grantId: data.refresh_token_hash,
+		levels: session.levels,
 	};
 }
 
@@ -576,11 +650,8 @@ export async function validateRefreshToken(
 	token: string
 ): Promise<{ data: OAuthRefreshTokenData; token_hash: string } | null> {
 	const tokenHash = await hashToken(token);
-	const data = await kv.get<OAuthRefreshTokenData>(`refresh_token:${tokenHash}`, 'json');
-
-	if (!data || data.revoked) {
-		return null;
-	}
+	const data = await readSession(kv, tokenHash);
+	if (!data) return null;
 
 	return { data, token_hash: tokenHash };
 }

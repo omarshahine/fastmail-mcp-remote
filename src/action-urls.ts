@@ -4,9 +4,13 @@
  * Generates time-limited, tamper-proof URLs that let the digest HTML page
  * archive/delete emails directly without needing MCP OAuth tokens.
  *
- * Signature payload: "{action}:{emailId}:{mid}:{exp}"
+ * Signature payload: "{action}:{emailId}:{mid}:{exp}:{id}". The random id gives
+ * every URL its own signature, so that no two connections can share one. A URL
+ * made before the id existed has none; those last 24 hours at most.
  * Uses Web Crypto API (native in Cloudflare Workers).
  */
+
+import type { GrantRef } from './access-levels';
 
 const ACTION_URL_TTL = 86400; // 24 hours
 
@@ -41,8 +45,8 @@ async function importKey(signingKey: string): Promise<CryptoKey> {
 	);
 }
 
-function buildPayload(action: string, emailId: string, mid: string, exp: number): string {
-	return `${action}:${emailId}:${mid}:${exp}`;
+function buildPayload(action: string, emailId: string, mid: string, exp: number, id: string): string {
+	return `${action}:${emailId}:${mid}:${exp}${id && `:${id}`}`;
 }
 
 export async function signAction(
@@ -51,9 +55,10 @@ export async function signAction(
 	mid: string,
 	exp: number,
 	signingKey: string,
+	id = '',
 ): Promise<string> {
 	const key = await importKey(signingKey);
-	const payload = buildPayload(action, emailId, mid, exp);
+	const payload = buildPayload(action, emailId, mid, exp, id);
 	const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload));
 	return bufferToHex(sig);
 }
@@ -65,6 +70,7 @@ export async function verifyAction(
 	exp: number,
 	sig: string,
 	signingKey: string,
+	id = '',
 ): Promise<boolean> {
 	// Check expiry first
 	if (Date.now() / 1000 > exp) return false;
@@ -74,7 +80,7 @@ export async function verifyAction(
 	if (!/^[0-9a-f]{64}$/i.test(sig)) return false;
 
 	const key = await importKey(signingKey);
-	const payload = buildPayload(action, emailId, mid, exp);
+	const payload = buildPayload(action, emailId, mid, exp, id);
 
 	// Verify the CALLER's signature against the payload. crypto.subtle.verify
 	// does the digest comparison internally in constant time, so no signature
@@ -105,21 +111,26 @@ export async function generateActionUrls(
 	workerUrl: string,
 	signingKey: string,
 	kv: KVNamespace,
+	owner: GrantRef,
 ): Promise<Record<string, ActionUrls>> {
 	const exp = Math.floor(Date.now() / 1000) + ACTION_URL_TTL;
 	const result: Record<string, ActionUrls> = {};
+	// The nonce remembers which connection made the URL, so that its rights can
+	// be checked again when the URL is used.
+	const nonce = JSON.stringify(owner);
 
 	for (const emailId of emailIds) {
-		const archiveSig = await signAction('archive', emailId, archiveMailboxId, exp, signingKey);
-		const deleteSig = await signAction('delete', emailId, '', exp, signingKey);
+		const id = crypto.randomUUID();
+		const archiveSig = await signAction('archive', emailId, archiveMailboxId, exp, signingKey, id);
+		const deleteSig = await signAction('delete', emailId, '', exp, signingKey, id);
 
 		// Store nonces in KV — consumed on first use, auto-expire with TTL
-		await kv.put(nonceKey(archiveSig), '1', { expirationTtl: ACTION_URL_TTL });
-		await kv.put(nonceKey(deleteSig), '1', { expirationTtl: ACTION_URL_TTL });
+		await kv.put(nonceKey(archiveSig), nonce, { expirationTtl: ACTION_URL_TTL });
+		await kv.put(nonceKey(deleteSig), nonce, { expirationTtl: ACTION_URL_TTL });
 
 		result[emailId] = {
-			archiveUrl: `${workerUrl}/api/action/archive/${encodeURIComponent(emailId)}?mid=${encodeURIComponent(archiveMailboxId)}&exp=${exp}&sig=${archiveSig}`,
-			deleteUrl: `${workerUrl}/api/action/delete/${encodeURIComponent(emailId)}?exp=${exp}&sig=${deleteSig}`,
+			archiveUrl: `${workerUrl}/api/action/archive/${encodeURIComponent(emailId)}?mid=${encodeURIComponent(archiveMailboxId)}&exp=${exp}&id=${id}&sig=${archiveSig}`,
+			deleteUrl: `${workerUrl}/api/action/delete/${encodeURIComponent(emailId)}?exp=${exp}&id=${id}&sig=${deleteSig}`,
 		};
 	}
 

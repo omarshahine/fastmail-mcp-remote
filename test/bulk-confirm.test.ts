@@ -19,7 +19,7 @@ function ids(count: number, prefix = "M"): string[] {
 /** Registered-tool harness backed by a real HMAC request-state codec. */
 function harness(options: { caps?: any; client?: Record<string, any>; env?: Record<string, unknown> } = {}) {
   const env = { ACTION_SIGNING_KEY: TEST_KEY, SEND_APPROVAL_MODE: "off", ...options.env } as unknown as Env;
-  const codec = createMcpRequestStateCodec(env, USER);
+  const codec = createMcpRequestStateCodec(env, { id: "grant-1", userLogin: USER });
   const client = options.client ?? {
     bulkDelete: vi.fn().mockResolvedValue(undefined),
     bulkMove: vi.fn().mockResolvedValue(undefined),

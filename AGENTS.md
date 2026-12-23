@@ -31,6 +31,10 @@ src/
 ├── contacts-calendar.ts  # Contacts and calendar functionality
 ├── html-to-markdown.ts   # HTML to Markdown conversion (Turndown + linkedom)
 ├── permissions.ts        # Role-based access control (admin/delegate, tool categories)
+├── access-levels.ts      # Read/Write/Send levels per connection; the one place that authorizes a use
+├── access-signin.ts      # Shared sign-in through Access: browser cookie, nonce, PKCE, same-site check
+├── consent-page.ts       # The access screen and its short pages (HTML, no scripts)
+├── html.ts               # Escaping and security headers for HTML answers
 ├── prompt-guard.ts       # Prompt injection protection for external data
 ├── oauth-handler.ts      # Cloudflare Access OAuth flow handling
 ├── oauth-utils.ts        # OAuth utilities (token generation, validation, PKCE)
@@ -66,7 +70,7 @@ openclaw-plugin/                     # OpenClaw plugin: "fastmail-cli" on npm
 ## Architecture
 
 - **Entry Point**: `src/index.ts` exports Hono app with custom OAuth routing
-- **OAuth**: Cloudflare Access OAuth (supports GitHub + OTP via Zero Trust)
+- **OAuth**: Cloudflare Access OAuth (any login method of Zero Trust), then the access screen that sets the levels of the connection. New routes that act for a connection must ask `src/access-levels.ts`
 - **API Communication**: JMAP protocol to Fastmail API (`src/jmap-client.ts`)
 - **MCP transport**: Stateless v2 server for all eras on `/mcp` (`src/mcp-server.ts`, served by `createMcpHandler` with `legacy: "stateless"`). 2026-07-28 requests are served natively; 2025-era requests use the agents stateless legacy lane. The `FastmailMCP` session Durable Object was retired: its class, the `MCP_OBJECT` binding and the dead response-filter code are gone, and migration `v4` deletes the class
 - **Storage**: KV namespace (`OAUTH_KV`) for OAuth state and tokens; a per-code Durable Object atomically consumes authorization codes
@@ -154,7 +158,7 @@ npx @modelcontextprotocol/inspector@latest
 
 1. Register the tool in `src/tools.ts` inside `registerAllTools`, guarded by `shouldRegister("tool_name")`, with `server.tool(...)` or `server.registerTool(...)` (the latter when it needs `_meta`). Every surface (`/mcp` and `/mcp/code`) registers through this one function. Input schemas go through `strictShape` automatically, so unknown parameters are rejected without extra work.
 
-2. Add a `TOOL_CATEGORIES` entry in `src/permissions.ts` (drives role filtering) and a `TOOL_ANNOTATIONS` entry in `src/tool-annotations.ts` (read-only, write, destructive or send hints). `test/tool-annotations.test.ts` fails if either is missing.
+2. Add a `TOOL_LEVELS` entry in `src/access-levels.ts` (Read, Write or Send; `test/access-levels.test.ts` fails without it), a `TOOL_CATEGORIES` entry in `src/permissions.ts` (drives role filtering) and a `TOOL_ANNOTATIONS` entry in `src/tool-annotations.ts` (read-only, write, destructive or send hints). `test/tool-annotations.test.ts` fails if either is missing.
 
 3. If the tool returns email, contact or calendar content, add it to `EXTERNAL_DATA_TOOLS` in `src/prompt-guard.ts` and return its data through `ctx.guardResponse(...)` so it is datamarked.
 

@@ -347,7 +347,7 @@ describe('validateAccessToken — keeps the client registration alive', () => {
 		expect(clientWrites(put)).toHaveLength(0);
 		// Client registration reads are throttled, but session revocation is not.
 		const readKeys = (kv.get as ReturnType<typeof vi.fn>).mock.calls.map((call: any[]) => call[0]);
-		expect(readKeys).toEqual([key, 'refresh_token:session-hash']);
+		expect(readKeys).toEqual([`level_${key}`, key, 'level_session:session-hash', 'refresh_token:session-hash']);
 	});
 
 	it('slides again once the daily throttle has elapsed', async () => {

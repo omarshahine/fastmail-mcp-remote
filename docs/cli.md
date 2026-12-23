@@ -10,6 +10,7 @@ npm ci                                  # from the repository root, once
 alias fastmail="/path/to/fastmail-mcp-remote/cli/bin.sh"
 fastmail auth --url https://your-worker.example.com --team yourteam
 fastmail auth --headless --url https://your-worker.example.com  # SSH / no-browser
+fastmail permissions                    # Shows the access levels and tool categories of this connection
 fastmail auth status                    # Shows user, server, token expiry
 fastmail auth logout                    # Remove cached credentials
 

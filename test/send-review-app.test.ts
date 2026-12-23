@@ -69,6 +69,9 @@ function testEnv(): Env {
     ALLOWED_USERS: "sender@example.com",
     WORKER_URL: "https://mail.example.test",
     SEND_APPROVALS: approvalNamespace(),
+    INLINE_REPLY_APPROVAL: "trust-client",
+    // The card asks for the rights of the account before it shows a draft.
+    OAUTH_KV: { get: vi.fn(async () => ({ users: {}, default_role: "admin", default_disabled_categories: [] })) },
   } as unknown as Env;
 }
 
