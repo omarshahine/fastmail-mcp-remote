@@ -4,13 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { execute } = vi.hoisted(() => ({ execute: vi.fn() }));
 vi.mock("@cloudflare/codemode", () => ({ DynamicWorkerExecutor: class { execute = execute; } }));
 
+import { signAction } from "../src/action-urls";
 import { ContactsCalendarClient } from "../src/contacts-calendar";
 import { JmapClient } from "../src/jmap-client";
 import { hashToken } from "../src/oauth-utils";
 import { _resetCache, TOOL_CATEGORIES } from "../src/permissions";
 import { getSendApproval, type SendApprovalSnapshot } from "../src/send-approval";
 import { TOOL_ANNOTATIONS } from "../src/tool-annotations";
-import { requiredLevel, TOOL_LEVELS, type AccessLevel } from "../src/access-levels";
+import { requiredLevels, TOOL_LEVELS, type AccessLevel } from "../src/access-levels";
 import {
   callTool, connect, hiddenFields, makeWorker, ORIGIN, OWNER, readRpc, rpc, type Tokens, type Worker,
 } from "./helpers/worker";
@@ -53,9 +54,10 @@ const REPLY_NOW = { ...REPLY, sendImmediately: true };
 
 /** A grant as the version before levels wrote it. */
 async function removeLevels(worker: Worker, tokens: Tokens) {
-  for (const key of [`token:${await hashToken(tokens.access_token)}`, `refresh_token:${await hashToken(tokens.refresh_token)}`]) {
+  for (const key of [`level_token:${await hashToken(tokens.access_token)}`, `level_session:${await hashToken(tokens.refresh_token)}`]) {
     const { levels: _levels, ...old } = JSON.parse(worker.kv.store.get(key)!);
-    worker.kv.store.set(key, JSON.stringify(old));
+    worker.kv.store.delete(key);
+    worker.kv.store.set(key.replace("level_token:", "token:").replace("level_session:", "refresh_token:"), JSON.stringify(old));
   }
 }
 
@@ -87,10 +89,17 @@ describe("every tool has a level", () => {
   });
 
   it("needs the highest level for a tool nobody placed, and for sending a reply or forward at once", () => {
-    for (const name of ["brand_new_tool", "constructor", "__proto__"]) expect(requiredLevel(name)).toBe("send");
+    for (const name of ["brand_new_tool", "constructor", "__proto__"]) expect(requiredLevels(name)).toEqual(["send"]);
     for (const name of ["reply_to_email", "forward_email"]) {
-      expect(requiredLevel(name)).toBe("write");
-      expect(requiredLevel(name, { sendImmediately: true })).toBe("send");
+      expect(requiredLevels(name)).toEqual(["write"]);
+      expect(requiredLevels(name, { sendImmediately: true })).toEqual(["send"]);
+    }
+  });
+
+  it("needs Send too for an event with guests", () => {
+    for (const args of [undefined, {}, { participants: [] }]) expect(requiredLevels("create_calendar_event", args)).toEqual(["write"]);
+    for (const participants of [[{ email: "friend@example.com" }], "friend@example.com", null]) {
+      expect(requiredLevels("create_calendar_event", { participants })).toEqual(["write", "send"]);
     }
   });
 });
@@ -147,6 +156,34 @@ describe("rights of a connection", () => {
     expect(mail.createDraft).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [["write"], true, false],
+    [["send"], false, false],
+    [["write", "send"], true, true],
+  ])("levels %j: an event without guests %s, with guests %s", async (levels, alone, withGuests) => {
+    const worker = await makeWorker();
+    const { access_token: token } = await connect(worker, levels);
+    const event = { calendarId: "c", title: "Lunch", start: "2027-01-01T12:00:00Z", end: "2027-01-01T13:00:00Z" };
+    const guests = { ...event, participants: [{ email: "friend@example.com" }] };
+    const direct = async (args: Record<string, unknown>) =>
+      JSON.stringify(await readRpc(await rpc(worker, token, "tools/call", { name: "create_calendar_event", arguments: args })));
+    const inCode = async (args: Record<string, unknown>) => {
+      execute.mockImplementation(async (_code: string, bindings: any) => ({
+        result: await bindings[0].fns.request({ method: "POST", path: "/tools/create_calendar_event", body: args }),
+      }));
+      return JSON.stringify(await readRpc(await rpc(worker, token, "tools/call", { name: "execute", arguments: { code: "async () => 1" } }, { path: "/mcp/code" })));
+    };
+    for (const call of [direct, inCode]) {
+      mail.createCalendarEvent.mockClear();
+      expect(!DENIED.test(await call(event))).toBe(alone);
+      expect(!DENIED.test(await call({ ...event, participants: [] }))).toBe(alone);
+      const answer = await call(guests);
+      expect(!DENIED.test(answer)).toBe(withGuests);
+      if (alone && !withGuests) expect(answer).toContain("Leave out participants");
+      expect(mail.createCalendarEvent).toHaveBeenCalledTimes((alone ? 2 : 0) + (withGuests ? 1 : 0));
+    }
+  });
+
   it("reports the levels to the client", async () => {
     const worker = await makeWorker();
     const { access_token: token } = await connect(worker);
@@ -172,8 +209,8 @@ describe("rights of a connection", () => {
   it("gives no rights when stored levels are unreadable or do not match the session", async () => {
     const worker = await makeWorker();
     const tokens = await connect(worker, ["write"]);
-    const tokenKey = `token:${await hashToken(tokens.access_token)}`;
-    const sessionKey = `refresh_token:${await hashToken(tokens.refresh_token)}`;
+    const tokenKey = `level_token:${await hashToken(tokens.access_token)}`;
+    const sessionKey = `level_session:${await hashToken(tokens.refresh_token)}`;
     const edit = (key: string, levels: unknown) => worker.kv.store.set(key, JSON.stringify({ ...JSON.parse(worker.kv.store.get(key)!), levels }));
 
     edit(tokenKey, ["read", "write", "send"]);
@@ -187,6 +224,36 @@ describe("rights of a connection", () => {
 });
 
 describe("grants over time", () => {
+  // A version from before levels reads only `token:`, `refresh_token:` and codes
+  // by their plain name. What it cannot find, it refuses.
+  it("keeps every record with levels under a name that an older version does not read", async () => {
+    const worker = await makeWorker();
+    const names: string[] = [];
+    const codes = worker.env.AUTHORIZATION_CODES as unknown as { getByName(name: string): unknown };
+    const getByName = codes.getByName.bind(codes);
+    codes.getByName = (name) => { names.push(name); return getByName(name); };
+    const tokens = await connect(worker, ["write"]);
+    const renewed = await (await refresh(worker, tokens.refresh_token)).json() as Tokens;
+    expect((await rpc(worker, renewed.access_token, "tools/list")).status).toBe(200); // also renews the record
+
+    const keys = [...worker.kv.store.keys()];
+    expect(keys.filter((key) => /^(refresh_)?token:/.test(key))).toEqual([]);
+    expect(keys.filter((key) => key.startsWith("level_token:"))).toHaveLength(2);
+    expect(keys.filter((key) => key.startsWith("level_session:"))).toHaveLength(1);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) expect(name).toMatch(/^(level_code|consent):/);
+  });
+
+  it("gives no rights to a record under a levels name that lost its levels", async () => {
+    const worker = await makeWorker();
+    const tokens = await connect(worker, ["write", "send"]);
+    for (const key of [`level_token:${await hashToken(tokens.access_token)}`, `level_session:${await hashToken(tokens.refresh_token)}`]) {
+      const { levels: _levels, ...rest } = JSON.parse(worker.kv.store.get(key)!);
+      worker.kv.store.set(key, JSON.stringify(rest));
+    }
+    expect(JSON.stringify(await readRpc(await rpc(worker, tokens.access_token, "tools/call", { name: "list_mailboxes", arguments: {} })))).toMatch(DENIED);
+  });
+
   it("leaves a grant without levels as it was, also after a refresh", async () => {
     const worker = await makeWorker();
     const tokens = await connect(worker);
@@ -224,7 +291,7 @@ describe("grants over time", () => {
   it("stores a readable summary for the list of connections", async () => {
     const worker = await makeWorker();
     const tokens = await connect(worker, ["write"]);
-    expect(worker.kv.metadata.get(`refresh_token:${await hashToken(tokens.refresh_token)}`)).toEqual({
+    expect(worker.kv.metadata.get(`level_session:${await hashToken(tokens.refresh_token)}`)).toEqual({
       client: "Example App", levels: ["read", "write"], created_at: expect.any(String),
     });
   });
@@ -234,13 +301,13 @@ describe("grants over time", () => {
 const LOSSES: [string, (worker: Worker, tokens: Tokens) => Promise<void> | void][] = [
   ["the person leaves ALLOWED_USERS", (worker) => { Object.assign(worker.env, { ALLOWED_USERS: "other@example.com" }); }],
   ["the connection is revoked", async (worker, tokens) => {
-    const key = `refresh_token:${await hashToken(tokens.refresh_token)}`;
+    const key = `level_session:${await hashToken(tokens.refresh_token)}`;
     worker.kv.store.set(key, JSON.stringify({ ...JSON.parse(worker.kv.store.get(key)!), revoked: true }));
   }],
-  ["the connection is deleted", async (worker, tokens) => { worker.kv.store.delete(`refresh_token:${await hashToken(tokens.refresh_token)}`); }],
+  ["the connection is deleted", async (worker, tokens) => { worker.kv.store.delete(`level_session:${await hashToken(tokens.refresh_token)}`); }],
   ["the account is reduced", (worker) => { worker.setAccount("delegate", ["EMAIL_READ", "INBOX_MANAGE", "SEND", "REPLY"]); _resetCache(); }],
   ["the grant holds no level for it", async (worker, tokens) => {
-    const key = `refresh_token:${await hashToken(tokens.refresh_token)}`;
+    const key = `level_session:${await hashToken(tokens.refresh_token)}`;
     worker.kv.store.set(key, JSON.stringify({ ...JSON.parse(worker.kv.store.get(key)!), levels: [] }));
   }],
 ];
@@ -276,10 +343,30 @@ describe("action URLs do no more than the grant that made them", () => {
     expect(mail.deleteEmail).not.toHaveBeenCalled();
   });
 
+  it("never share a URL between two connections", async () => {
+    const worker = await makeWorker();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() }); // the same second
+    try {
+      const first = await connect(worker, ["write"]);
+      const second = await connect(worker, ["write"]);
+      const urls = [await make(worker, first.access_token), await make(worker, second.access_token)];
+      expect(new Set(urls.flatMap((u) => [u.archiveUrl, u.deleteUrl])).size).toBe(4);
+      worker.kv.store.delete(`level_session:${await hashToken(first.refresh_token)}`);
+      expect((await worker.call(urls[0].deleteUrl, { method: "POST" })).status).toBe(403);
+      expect(mail.deleteEmail).not.toHaveBeenCalled();
+      expect((await worker.call(urls[1].deleteUrl.replace(/id=[^&]+/, "id=other"), { method: "POST" })).status).toBe(403);
+      expect((await worker.call(urls[1].deleteUrl, { method: "POST" })).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("still accepts a URL made before the upgrade", async () => {
     const worker = await makeWorker();
-    const { deleteUrl } = await make(worker, (await connect(worker, ["write"])).access_token);
-    worker.kv.store.set(`action-nonce:${new URL(deleteUrl).searchParams.get("sig")}`, "1");
+    const exp = Math.floor(Date.now() / 1000) + 3600;
+    const sig = await signAction("delete", "email-1", "", exp, worker.env.ACTION_SIGNING_KEY!);
+    const deleteUrl = `/api/action/delete/email-1?exp=${exp}&sig=${sig}`;
+    worker.kv.store.set(`action-nonce:${sig}`, "1");
     expect((await worker.call(deleteUrl, { method: "POST" })).status).toBe(200);
   });
 });
@@ -474,7 +561,7 @@ describe("send with approval", () => {
     const after = await askToSend(worker, token);
     const open = await review(worker, after.question.params.url);
     mail.getDraftApprovalSnapshot.mockImplementation(async () => ({ ...DRAFT, blobId: "raw-2" }));
-    expect((await review(worker, before.question.params.url)).html).toContain("The draft changed");
+    expect((await review(worker, before.question.params.url)).html).toContain("<h1>Draft changed</h1>");
     expect((await open.answer("approve")).status).toBe(409);
     expect(mail.submitDraft).not.toHaveBeenCalled();
   });
@@ -490,6 +577,71 @@ describe("send with approval", () => {
     expect(mail.submitDraft).not.toHaveBeenCalled();
     expect(mail.deleteEmail).not.toHaveBeenCalled();
     expect((await getSendApproval(worker.env, question.params.url.split("/").pop()!))?.status).toBe("declined");
+  });
+
+  it.each(LOSSES)("does not show the email when %s before the review page opened", async (_name, lose) => {
+    const worker = await makeWorker();
+    const tokens = await connect(worker, ["send"]);
+    const { question } = await askToSend(worker, tokens.access_token);
+    mail.getDraftApprovalSnapshot.mockClear();
+    await lose(worker, tokens);
+    const page = await review(worker, question.params.url);
+    expect(page.status).toBe(403);
+    expect(page.html).not.toContain("friend@example.com");
+    expect(mail.getDraftApprovalSnapshot).not.toHaveBeenCalled();
+    if (_name !== "the person leaves ALLOWED_USERS") {
+      expect((await getSendApproval(worker.env, question.params.url.split("/").pop()!))?.status).toBe("declined");
+    }
+  });
+
+  it("accepts the same person when Access spells the address with other capitals", async () => {
+    const worker = await makeWorker();
+    const { question } = await askToSend(worker, (await connect(worker, ["send"])).access_token);
+    worker.access.email = OWNER.toUpperCase();
+    expect(await (await (await review(worker, question.params.url)).answer("approve")).text()).toContain("Email sent");
+    expect(mail.submitDraft).toHaveBeenCalledOnce();
+  });
+
+  // Editing a draft in Fastmail makes a new draft with a new id.
+  it.each([
+    ["edited or deleted", []],
+    ["sent from Fastmail", [{ id: "draft-1", blobId: "raw-1", keywords: {} }]],
+  ])("says that the draft changed when it was %s", async (_name, list) => {
+    const worker = await makeWorker();
+    const { access_token: token } = await connect(worker, ["send"]);
+    const before = await askToSend(worker, token);
+    const after = await askToSend(worker, token);
+    const open = await review(worker, after.question.params.url);
+    mail.getDraftApprovalSnapshot.mockRestore();
+    vi.spyOn(JmapClient.prototype, "makeRequest").mockResolvedValue({ methodResponses: [["Email/get", { list }, "0"]], sessionState: "" });
+    const answer = await open.answer("approve");
+    const late = await review(worker, before.question.params.url);
+    for (const [status, html] of [[answer.status, await answer.text()], [late.status, late.html]] as const) {
+      expect(status).toBe(409);
+      expect(html).toContain("<h1>Draft changed</h1>");
+      expect(html).not.toMatch(/not found|try again/i);
+    }
+    for (const { question } of [before, after]) {
+      expect((await getSendApproval(worker.env, question.params.url.split("/").pop()!))?.status).toBe("declined");
+    }
+    expect(mail.submitDraft).not.toHaveBeenCalled();
+  });
+
+  it("labels Cc and Bcc, names every attachment and says which time zone it uses", async () => {
+    mail.getDraftApprovalSnapshot.mockImplementation(async () => ({
+      ...DRAFT, cc: ["cc@example.com"], bcc: ["hidden@example.com"],
+      attachments: [{ blobId: "b", name: "", type: "image/png", size: 10 }],
+    }));
+    const worker = await makeWorker();
+    const { question } = await askToSend(worker, (await connect(worker, ["send"])).access_token);
+    const { html } = await review(worker, question.params.url);
+    const words = html.replace(/<style>[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ");
+    expect(words).toContain("To: friend@example.com");
+    expect(words).toContain("Cc: cc@example.com");
+    expect(words).toContain("Bcc: hidden@example.com");
+    expect(words).toContain("Attachments (1)");
+    expect(words).toContain("No file name");
+    expect(words).toMatch(/Approval expires .*\(UTC time zone\)/);
   });
 
   it("belongs to the owner, the connection and the browser that signed in", async () => {
@@ -576,7 +728,7 @@ describe("/get-token uses the same screen", () => {
   it("makes a token with the chosen levels only", async () => {
     const worker = await makeWorker();
     const { done, token } = await directToken(worker, ["write"]);
-    expect(done).toContain("This token can read, write");
+    expect(done).toContain("with this access: Read, Write");
     const tools = await listTools(worker, token);
     expect(tools).toContain("delete_email");
     expect(tools).not.toContain("send_email");
@@ -585,9 +737,9 @@ describe("/get-token uses the same screen", () => {
   it.each(["flag", "delete"])("makes a token that its session record revokes (%s)", async (method) => {
     const worker = await makeWorker();
     const { token } = await directToken(worker, []);
-    const access = JSON.parse(worker.kv.store.get(`token:${await hashToken(token)}`)!);
+    const access = JSON.parse(worker.kv.store.get(`level_token:${await hashToken(token)}`)!);
     expect(access).toMatchObject({ client_id: "direct-token", user_login: OWNER, levels: ["read"] });
-    const key = `refresh_token:${access.refresh_token_hash}`;
+    const key = `level_session:${access.refresh_token_hash}`;
     if (method === "delete") worker.kv.store.delete(key);
     else worker.kv.store.set(key, JSON.stringify({ ...JSON.parse(worker.kv.store.get(key)!), revoked: true }));
     expect((await rpc(worker, token, "tools/list")).status).toBe(401);
@@ -599,7 +751,7 @@ describe("/get-token uses the same screen", () => {
     const html = await (await browser.signIn("/get-token")).text();
     const answer = await browser.post([...hiddenFields(html), ["decision", "cancel"]]);
     expect(await answer.text()).toContain("No access was given");
-    expect([...worker.kv.store.keys()].filter((key) => /^(refresh_)?token:/.test(key))).toEqual([]);
+    expect([...worker.kv.store.keys()].filter((key) => /token:|session:/.test(key))).toEqual([]);
   });
 });
 

@@ -22,6 +22,7 @@ fastmail auth logout    # Remove cached credentials
 fastmail auth --headless --url https://your-worker.example.com
 # The sign-in page asks what the CLI may do. Read is always on; tick Write and Send as needed.
 # To change it, run auth again. `fastmail permissions` shows the current access.
+# The old connection keeps its access until the owner removes it (server README, "See and remove connections").
 ```
 
 ## Quick Reference

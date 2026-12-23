@@ -2,14 +2,13 @@ import { FastmailAuth } from "./fastmail-auth";
 import { JmapClient } from "./jmap-client";
 import {
   decideSendApproval,
-  digestSendSnapshot,
   getSendApproval,
   type SendApprovalRecord,
   type SendApprovalSnapshot,
 } from "./send-approval";
 import { generateState, isUserAllowed, resolveAccessTeamName } from "./oauth-utils";
 import { canFinishSignIn, finishAccessSignIn, isFromThisSite, isSameBrowser, startAccessSignIn, type SignInProof } from "./access-signin";
-import { executeApprovedSend } from "./send-execution";
+import { authorizeApproval, executeApprovedSend, readApprovedDraft } from "./send-execution";
 import { buildEmailPreviewDocument } from "./email-preview";
 
 const AUTH_STATE_TTL_SECONDS = 10 * 60;
@@ -54,7 +53,7 @@ function page(title: string, body: string, status = 200): Response {
     .sender-address { font-weight: 720; overflow-wrap: anywhere; }
     .recipient-line { margin-top: 3px; color: #687482; font-size: .82rem; overflow-wrap: anywhere; }
     .recipient-label { font-weight: 750; color: #4b5764; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .82rem; margin-top: 8px; }
     .chip { display: inline-flex; align-items: center; padding: 5px 9px; border: 1px solid #dce3ea; border-radius: 999px; background: #f7f9fb; color: #44505d; font-size: .78rem; overflow-wrap: anywhere; }
     .chip.bcc { border-color: #f0c9a7; background: #fff7ef; color: #8b4c16; }
     .preview-frame-wrap { overflow: hidden; border: 1px solid #dfe5eb; border-radius: 13px; background: white; box-shadow: inset 0 1px 2px rgba(20,40,60,.03); }
@@ -145,6 +144,8 @@ function declineOutcome(
   return page("Approval changed", `<h1>Email status changed</h1><p class="status">${escapeHtml(result.error)}</p>`, 409);
 }
 
+const DRAFT_CHANGED = '<h1>Draft changed</h1><p class="status">Nothing was sent from this page. The draft was changed, sent or deleted in Fastmail after this approval was created, or it is too large to review safely. Check it in Fastmail, then start the send again.</p>';
+
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "Unknown size";
   if (bytes < 1024) return `${bytes} B`;
@@ -152,8 +153,10 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function addressChips(addresses: string[], kind: "to" | "cc" | "bcc"): string {
-  return addresses.map((address) => `<span class="chip ${kind}">${escapeHtml(address)}</span>`).join("");
+function addressChips(label: string, addresses: string[], kind: "cc" | "bcc"): string {
+  if (addresses.length === 0) return "";
+  const chips = addresses.map((address) => `<span class="chip ${kind}">${escapeHtml(address)}</span>`).join("");
+  return `<div class="chips"><span class="recipient-label">${label}:</span> ${chips}</div>`;
 }
 
 export function renderSendApprovalReview(
@@ -163,10 +166,11 @@ export function renderSendApprovalReview(
 ): Response {
   const previewDocument = buildEmailPreviewDocument(snapshot.htmlBody, snapshot.textBody);
   const attachments = snapshot.attachments.map((item) => {
+    const name = item.name || "No file name";
     const extension = item.name.includes(".") ? item.name.split(".").pop()!.slice(0, 4).toUpperCase() : "FILE";
     return `<div class="attachment">
       <div class="file-icon">${escapeHtml(extension)}</div>
-      <div><div class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div><div class="file-meta">${escapeHtml(item.type)} · ${formatFileSize(item.size)}</div></div>
+      <div><div class="file-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div><div class="file-meta">${escapeHtml(item.type)} · ${formatFileSize(item.size)}</div></div>
     </div>`;
   }).join("");
   const expires = new Date(record.expiresAt).toLocaleString("en-US", {
@@ -182,7 +186,7 @@ export function renderSendApprovalReview(
         <h1>Ready to send?</h1>
         <p class="helper">Check the recipients and message below.</p>
         <div class="decision-bar">
-          <div class="expires">Approval expires ${escapeHtml(expires)} UTC</div>
+          <div class="expires">Approval expires ${escapeHtml(expires)} (UTC time zone)</div>
           <form class="actions" method="post" action="/approve/send/${encodeURIComponent(record.id)}">
             <input type="hidden" name="token" value="${escapeHtml(formToken)}">
             <button class="decline" type="submit" name="decision" value="decline">Keep as draft</button>
@@ -197,7 +201,7 @@ export function renderSendApprovalReview(
           <div>
             <div class="sender-address">${escapeHtml(snapshot.from)}</div>
             <div class="recipient-line"><span class="recipient-label">To:</span> ${escapeHtml(snapshot.to.join(", ") || "No recipients")}</div>
-            ${(snapshot.cc.length || snapshot.bcc.length) ? `<div class="chips">${addressChips(snapshot.cc, "cc")}${addressChips(snapshot.bcc, "bcc")}</div>` : ""}
+            ${addressChips("Cc", snapshot.cc, "cc")}${addressChips("Bcc", snapshot.bcc, "bcc")}
           </div>
         </div>
         <div class="preview-frame-wrap">
@@ -263,17 +267,23 @@ export async function handleSendApprovalCallback(env: Env, request: Request, url
     const terminal = terminalPage(record);
     if (terminal) return terminal;
 
-    const reviewClient = new JmapClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN }));
-    const snapshot = await reviewClient.getDraftApprovalSnapshot(record.draftId);
-    const currentDigest = await digestSendSnapshot(snapshot);
-    if (snapshot.truncated || currentDigest !== record.payloadDigest) {
+    // Do not show the email when its connection may no longer send it.
+    const allowed = await authorizeApproval(env, record);
+    if (!allowed.allowed) {
       const declined = await decideSendApproval(env, record.id, identity.email, "decline");
       return declineOutcome(
         declined,
-        "Draft changed",
-        '<h1>Email not sent</h1><p class="status">The draft changed or is too large to review safely. Start the send again after reviewing it in Fastmail.</p>',
-        409,
+        "Permission denied",
+        `<h1>Email not sent</h1><p class="status">${escapeHtml(allowed.error)}</p><p>The prepared draft remains in Fastmail.</p>`,
+        403,
       );
+    }
+
+    const reviewClient = new JmapClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN }));
+    const snapshot = await readApprovedDraft(reviewClient, record);
+    if (!snapshot) {
+      const declined = await decideSendApproval(env, record.id, identity.email, "decline");
+      return declineOutcome(declined, "Draft changed", DRAFT_CHANGED, 409);
     }
 
     const formToken = generateState();
@@ -329,11 +339,7 @@ export async function handleSendApprovalDecision(env: Env, request: Request, app
       if (outcome.reason === "permission") {
         return page("Permission denied", `<h1>Email not sent</h1><p class="status">${escapeHtml(outcome.message)}</p>`, 403);
       }
-      return page(
-        "Draft changed",
-        '<h1>Email not sent</h1><p class="status">The Fastmail draft changed after this approval was created. Start the send again to review the current version.</p>',
-        409,
-      );
+      return page("Draft changed", DRAFT_CHANGED, 409);
     case "conflict": {
       const final = outcome.record ? terminalPage(outcome.record) : null;
       if (final) return final;

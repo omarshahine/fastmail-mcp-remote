@@ -27,6 +27,7 @@ import {
 	TOKEN_TTL_SECONDS,
 	CLIENT_TTL_SECONDS,
 	DEFAULT_SCOPE,
+	grantKeys,
 	REFRESH_TOKEN_USAGE_PREFIX,
 	REFRESH_TOKEN_USAGE_TTL_SECONDS,
 	resolveAccessTeamName,
@@ -89,7 +90,8 @@ async function issueTokenPair(
 		expires_at: tokenExpiresAt,
 		refresh_token_hash: refreshTokenHash,
 	};
-	await kv.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
+	const keys = grantKeys(true);
+	await kv.put(keys.access + accessTokenHash, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,
 	});
 
@@ -103,7 +105,7 @@ async function issueTokenPair(
 		created_at: new Date().toISOString(),
 	};
 	// The metadata makes `wrangler kv key list` a readable list of connections.
-	await kv.put(`refresh_token:${refreshTokenHash}`, JSON.stringify(refreshData), {
+	await kv.put(keys.session + refreshTokenHash, JSON.stringify(refreshData), {
 		metadata: {
 			client: cleanClientName(args.client_name),
 			levels: args.levels,
@@ -317,7 +319,7 @@ async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Pro
 	const stateJson = await env.OAUTH_KV.get(stateKey);
 	const record = stateJson ? (JSON.parse(stateJson) as OAuthStateData) : null;
 	if (!record || !record.nonce || isExpired(record.expires_at)) {
-		return messagePage('Sign-in expired', 'Invalid or expired state. Start again from your app.', 400);
+		return messagePage('This page is no longer valid', 'The sign-in took too long or was already used. Start again from your app.', 400);
 	}
 	// Never answer the client here: whoever holds this address may not be the
 	// person who started the sign-in.
@@ -405,7 +407,8 @@ function answerClient(
 
 interface Choice {
 	decision: 'allow' | 'cancel' | 'switch';
-	levels: AccessLevel[];
+	/** What was ticked. Read has no box to post. */
+	picked: AccessLevel[];
 }
 
 /** Read the form strictly. A field, value or repeat that the screen never sends is a refusal. */
@@ -423,7 +426,7 @@ function readChoice(form: FormData, clientId: string): Choice | null {
 	if (form.get('client') !== clientId) return null;
 	const decision = form.get('decision');
 	if (decision !== 'allow' && decision !== 'cancel' && decision !== 'switch') return null;
-	return { decision, levels: ACCESS_LEVELS.filter((level) => level === 'read' || picked.has(level)) };
+	return { decision, picked: ACCESS_LEVELS.filter((level) => picked.has(level)) };
 }
 
 /** POST /mcp/consent: the answer to the access screen. */
@@ -479,18 +482,24 @@ export async function handleConsent(request: Request, env: Env, url: URL): Promi
 		return goBack(NOT_ALLOWED, 'Not connected') ?? refuse(403, NOT_ALLOWED.error_description);
 	}
 	const available = await accountLevels(env, consent.user_login);
-	if (choice.levels.some((level) => level !== 'read' && available[level] === 'none')) {
+	if (choice.picked.some((level) => available[level] === 'none')) {
 		return refuse(400, 'The answer asks for access that this account does not have. Start again from your app.');
+	}
+	// Read is always on, but only where the account has it.
+	const levels = ACCESS_LEVELS.filter((level) =>
+		choice.picked.includes(level) || (level === 'read' && available.read !== 'none'));
+	if (levels.length === 0) {
+		return refuse(400, 'No access was picked that this account has. Start again from your app.');
 	}
 
 	if (consent.redirect_uri === null) {
 		// Direct clients receive only the bearer, but it still needs the shared
 		// refresh record as its revocable session, just like OAuth-issued tokens.
-		const pair = await issueTokenPair(env.OAUTH_KV, { ...consent, levels: choice.levels });
+		const pair = await issueTokenPair(env.OAUTH_KV, { ...consent, levels });
 		const expiry = new Date(getExpiresAt(pair.expires_in)).toLocaleDateString('en-US', {
 			month: 'long', day: 'numeric', year: 'numeric',
 		});
-		return renderDirectTokenSuccess(pair.access_token, consent.user_login, expiry, url.origin, choice.levels);
+		return renderDirectTokenSuccess(pair.access_token, consent.user_login, expiry, url.origin, levels);
 	}
 
 	const authCode = generateCode();
@@ -501,7 +510,7 @@ export async function handleConsent(request: Request, env: Env, url: URL): Promi
 		user_login: consent.user_login,
 		user_email: consent.user_login,
 		scope: consent.scope,
-		levels: choice.levels,
+		levels,
 		redirect_uri: consent.redirect_uri,
 		code_challenge: consent.code_challenge,
 		code_challenge_method: consent.code_challenge_method,
@@ -702,7 +711,7 @@ async function handleRefreshTokenGrant(
 		expires_at: tokenExpiresAt,
 		refresh_token_hash: refreshTokenHash,
 	};
-	await env.OAUTH_KV.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
+	await env.OAUTH_KV.put(grantKeys(refreshData.levels !== undefined).access + accessTokenHash, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,
 	});
 
@@ -1091,18 +1100,16 @@ function renderDirectTokenSuccess(token: string, email: string, expiry: string, 
 			font-size: 12px;
 			color: #10b981;
 			word-break: break-all;
-			position: relative;
 		}
 		.copy-btn {
-			position: absolute;
-			top: 8px;
-			right: 8px;
+			margin-top: 8px;
+			min-height: 44px;
 			background: #4f46e5;
 			color: white;
 			border: none;
 			border-radius: 6px;
-			padding: 6px 12px;
-			font-size: 11px;
+			padding: 8px 20px;
+			font-size: 14px;
 			font-weight: 600;
 			cursor: pointer;
 		}
@@ -1144,8 +1151,8 @@ function renderDirectTokenSuccess(token: string, email: string, expiry: string, 
 			<div class="section-title">Your Access Token</div>
 			<div class="token-box">
 				<code id="token">${token}</code>
-				<button class="copy-btn" id="copyBtn">Copy</button>
 			</div>
+			<button class="copy-btn" id="copyBtn">Copy</button>
 		</div>
 
 		<div class="section">
@@ -1157,7 +1164,7 @@ function renderDirectTokenSuccess(token: string, email: string, expiry: string, 
 
 		<div class="warning">
 			<div class="warning-title">⚠️ Keep this token secret</div>
-			This token can ${levels.join(', ')} in your Fastmail account via MCP. Don't share it.
+			Anyone who has it can use your Fastmail account with this access: ${levels.map((level) => level[0].toUpperCase() + level.slice(1)).join(', ')}.
 		</div>
 
 		<p class="expiry">Token expires: ${expiry}</p>

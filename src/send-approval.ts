@@ -1,5 +1,8 @@
 import type { ToolContext } from "./tools";
 
+/** The draft of an approval was edited (that gives it a new id), sent or deleted. */
+export class DraftGoneError extends Error {}
+
 const APPROVAL_TTL_SECONDS = 10 * 60;
 
 export type SendApprovalStatus =

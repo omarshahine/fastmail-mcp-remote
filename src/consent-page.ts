@@ -120,11 +120,15 @@ export function leavePage(target: string, title: string, text: string): Response
 
 /** What Send means on this server. It must stay true for every approval mode. */
 export function describeSending(env: Env): string {
+	return `${describeEmailSending(env)}. With Write, it can also add guests to a calendar event, and they can get an invitation by email`;
+}
+
+function describeEmailSending(env: Env): string {
 	switch (getSendApprovalMode(env)) {
 		case 'required':
 			return inlineReplyApprovalEnabled(env)
 				? 'Send email after you approve each one. The app itself can approve replies to people you have emailed before'
-				: 'Send email after you approve each one on a page of this server';
+				: 'Send email after you approve each one on a web page that we open for you';
 		case 'client':
 			return 'Send email on your behalf. This server does not ask you first: the app decides if it asks';
 		case 'off':
@@ -136,7 +140,7 @@ const LEVEL_TEXT: Record<'read' | 'write', { name: string; text: string }> = {
 	read: { name: 'Read', text: 'Search and read your email, contacts and calendars' },
 	write: {
 		name: 'Write',
-		text: 'Draft replies, move, delete and organize your email, and update your contacts and calendars',
+		text: 'Draft replies, move, delete and organize your email, and add events to your calendars',
 	},
 };
 
@@ -191,7 +195,7 @@ ${levelRow('read', options.levels.read, options.sendText)}
 ${levelRow('write', options.levels.write, options.sendText)}
 ${levelRow('send', options.levels.send, options.sendText)}
 		</fieldset>
-		<p class="soft">It gets no other data from your account.</p>
+		<p class="soft">It gets no other data from your account. If you connected this app before, that connection keeps its access until you remove it.</p>
 		<div class="buttons">
 			<button type="submit" name="decision" value="cancel">Cancel</button>
 			<button class="allow" type="submit" name="decision" value="allow">Allow</button>

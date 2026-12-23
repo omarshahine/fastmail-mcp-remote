@@ -284,7 +284,8 @@ describe('handleToken — client registration TTL slides on use', () => {
 	function codeNamespace(records: Record<string, unknown>) {
 		const stores = new Map<string, OAuthCodeStore>();
 		return {
-			getByName(code: string) {
+			getByName(name: string) {
+				const code = name.replace(/^level_code:/, '');
 				let codeStore = stores.get(code);
 				if (!codeStore) {
 					codeStore = new OAuthCodeStore(
@@ -350,7 +351,7 @@ describe('handleToken — client registration TTL slides on use', () => {
 		expect(response.status).toBe(200);
 		const body = (await response.json()) as { scope?: string; access_token: string; refresh_token: string };
 		expect(body.scope).toBe('mcp:write');
-		expect(store[`token:${await hashToken(body.access_token)}`]).toMatchObject({
+		expect(store[`level_token:${await hashToken(body.access_token)}`]).toMatchObject({
 			refresh_token_hash: await hashToken(body.refresh_token),
 		});
 	});
@@ -372,7 +373,7 @@ describe('handleToken — client registration TTL slides on use', () => {
 			client_id: 'registered-client', redirect_uri: 'https://claude.ai/api/mcp/auth_callback' }), testEnv);
 		expect(issued.status).toBe(200);
 		const pair = await issued.json() as { access_token: string; refresh_token: string };
-		const refreshKey = `refresh_token:${await hashToken(pair.refresh_token)}`;
+		const refreshKey = `level_session:${await hashToken(pair.refresh_token)}`;
 		const tokens = [pair.access_token];
 		for (let i = 0; i < 2; i++) {
 			const renewed = await handleToken(tokenRequest({ grant_type: 'refresh_token', refresh_token: pair.refresh_token }), testEnv);
@@ -474,7 +475,7 @@ describe('handleToken — client registration TTL slides on use', () => {
 
 		expect(response.status).toBe(400);
 		expect(await response.json()).toMatchObject({ error_description: message });
-		const inspection = await testEnv.AUTHORIZATION_CODES.getByName('auth-code-1')
+		const inspection = await testEnv.AUTHORIZATION_CODES.getByName('level_code:auth-code-1')
 			.fetch('https://oauth-code.internal/inspect');
 		expect(inspection.status).toBe(200);
 	});

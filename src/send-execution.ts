@@ -1,12 +1,15 @@
 import type { JmapClient } from "./jmap-client";
 import { authorizeLaterUse } from "./access-levels";
+import type { PermissionResult } from "./permissions";
 import {
   claimSendApproval,
   completeSendApproval,
   decideSendApproval,
   digestSendSnapshot,
+  DraftGoneError,
   getSendApproval,
   type SendApprovalRecord,
+  type SendApprovalSnapshot,
 } from "./send-approval";
 
 /**
@@ -25,6 +28,28 @@ export type SendExecutionOutcome =
   | { kind: "conflict"; message: string; record?: SendApprovalRecord; stage?: "decline" | "approve" }
   | { kind: "error"; message: string; record?: SendApprovalRecord }
   | { kind: "uncertain"; message: string };
+
+/** May the connection that asked for this send still send, with its rights as they are now? */
+export function authorizeApproval(env: Env, record: SendApprovalRecord): Promise<PermissionResult> {
+  return authorizeLaterUse(
+    env,
+    // The owner as the connection spells it. The approver's address may differ in case.
+    { grantId: record.grantId, userLogin: record.userLogin },
+    record.toolName,
+    record.toolName === "reply_to_email" || record.toolName === "forward_email" ? { sendImmediately: true } : undefined,
+  );
+}
+
+/** The draft exactly as it was when the approval was made, or null when it is not that any more. */
+export async function readApprovedDraft(client: JmapClient, record: SendApprovalRecord): Promise<SendApprovalSnapshot | null> {
+  try {
+    const snapshot = await client.getDraftApprovalSnapshot(record.draftId);
+    return !snapshot.truncated && await digestSendSnapshot(snapshot) === record.payloadDigest ? snapshot : null;
+  } catch (error) {
+    if (error instanceof DraftGoneError) return null;
+    throw error;
+  }
+}
 
 /**
  * Re-check permission and draft digest, then decide, claim, submit and complete
@@ -49,20 +74,12 @@ export async function executeApprovedSend(
   // cannot have sent anything; failures after it might have.
   let claimed = false;
   try {
-    // The rights of the connection that asked for the send, as they are now.
-    const allowed = await authorizeLaterUse(
-      env,
-      { grantId: record.grantId, userLogin },
-      record.toolName,
-      record.toolName === "reply_to_email" || record.toolName === "forward_email" ? { sendImmediately: true } : undefined,
-    );
+    const allowed = await authorizeApproval(env, record);
     if (!allowed.allowed) {
       return await decline("permission", allowed.error || "Send permission was revoked.");
     }
 
-    const currentSnapshot = await client.getDraftApprovalSnapshot(record.draftId);
-    const currentDigest = await digestSendSnapshot(currentSnapshot);
-    if (currentSnapshot.truncated || currentDigest !== record.payloadDigest) {
+    if (!(await readApprovedDraft(client, record))) {
       return await decline("changed", "The Fastmail draft changed after this approval was created.");
     }
 
@@ -70,7 +87,7 @@ export async function executeApprovedSend(
     if (!decisionResult.ok && decisionResult.record?.status !== "approved") {
       return { kind: "conflict", message: decisionResult.error, record: decisionResult.record, stage: "approve" };
     }
-    const claim = await claimSendApproval(env, approvalId, userLogin, currentDigest);
+    const claim = await claimSendApproval(env, approvalId, userLogin, record.payloadDigest);
     if (!claim.ok) {
       return { kind: "conflict", message: claim.error, record: claim.record, stage: "approve" };
     }

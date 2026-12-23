@@ -316,7 +316,7 @@ Add private notes to emails that render as yellow inline annotations in Fastmail
 - `list_calendars` - List all calendars
 - `list_calendar_events` - List calendar events
 - `get_calendar_event` - Get a specific event
-- `create_calendar_event` - Create a new event
+- `create_calendar_event` - Create a new event (with guests it also needs the [Send level](#access-levels))
 
 ### Utility
 - `check_function_availability` - Check available functions
@@ -639,7 +639,8 @@ npx wrangler kv key delete --binding=OAUTH_KV "client:<id>" --remote
 ```
 
 Deleting a registration does not revoke access. To revoke one session, set
-`revoked: true` on its `refresh_token:<hash>` record, or delete that record.
+`revoked: true` on its session record, or delete that record: `level_session:<hash>`,
+or `refresh_token:<hash>` for a connection from before [access levels](#see-and-remove-connections).
 Every access token issued for that session, including tokens issued by later
 refresh grants, carries `refresh_token_hash` and checks this same record before
 authorizing or renewing its expiry. Refresh grants check it too. Revocation takes
@@ -661,26 +662,36 @@ After you sign in, the server shows an access screen. It names the app, the host
 | Level | What it allows | At the start |
 |-------|----------------|--------------|
 | **Read** | Search and read email, contacts and calendars | Always on |
-| **Write** | Make and change drafts, replies and forwards, move, delete and organize email, memos, action URLs, create calendar events | Off |
-| **Send** | Send email. With the default `SEND_APPROVAL_MODE=required` you approve each email on a page of this server; the screen says what is true for your setting | Off |
+| **Write** | Make and change drafts, replies and forwards, move, delete and organize email, memos, action URLs, create calendar events without guests | Off |
+| **Send** | Send email. With the default `SEND_APPROVAL_MODE=required` you approve each email on a web page of this server; the screen says what is true for your setting. Together with Write: create calendar events with guests, who can get an invitation by email without that approval | Off |
 
 - **Allow** connects the app. **Cancel** sends it `access_denied`. **Switch user** signs you out of Cloudflare Access (for every app behind it) and starts the same request again.
 - A connection can do what its levels **and** the [account config](#delegate-access-role-based-permissions) both allow. The account config is the upper limit: a level it does not allow is shown as not available, and a later change to it also limits connections that exist.
 - The levels are checked on every path: tool calls on `/mcp`, Code Mode, the CLI, action URLs, attachment links and send approvals. A link or an approval stops working when the connection that made it is removed or loses the right.
 - `/get-token` (`fastmail auth --headless`) shows the same screen.
-- **To change the levels, connect again.** A token refresh never adds one.
-- Connections made before access levels existed have none stored and keep the rights of their account until you connect them again.
+- **To change the levels, connect again and [remove the old connection](#see-and-remove-connections).** The old one keeps its access until you remove it, also when the same app connects again: the server cannot know for sure that it is the same app. A token refresh never adds a level.
+- Connections made before access levels existed have none stored and keep the rights of their account until you remove them. Connect again first, then remove the old one.
 
 **Draft only:** tick Write and leave Send off. The connection can prepare email, but it has no way to send: not with `sendImmediately`, `send_copy`, Code Mode, the CLI or an action URL, and it cannot approve a send that another connection prepared.
 
 ### See and remove connections
 
-There is no page for this. The key list shows the app name, the levels and the start date of each connection (connections from before access levels show only the key):
+There is no page for this. The key list shows the app name, the levels and the start date of each connection:
+
+```bash
+npx wrangler kv key list --binding=OAUTH_KV --prefix="level_session:" --remote
+npx wrangler kv key delete --binding=OAUTH_KV "level_session:<hash>" --remote   # removes one connection
+```
+
+Connections from before access levels have other names, and the list shows only the key. `created_at` in the record helps to find the right one:
 
 ```bash
 npx wrangler kv key list --binding=OAUTH_KV --prefix="refresh_token:" --remote
-npx wrangler kv key delete --binding=OAUTH_KV "refresh_token:<hash>" --remote   # removes one connection
+npx wrangler kv key get --binding=OAUTH_KV "refresh_token:<hash>" --remote
+npx wrangler kv key delete --binding=OAUTH_KV "refresh_token:<hash>" --remote
 ```
+
+A removal can take about a minute to work everywhere.
 
 ## Delegate Access (Role-Based Permissions)
 

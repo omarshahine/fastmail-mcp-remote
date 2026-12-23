@@ -64,9 +64,10 @@ export const TOOL_LEVELS: Record<string, AccessLevel> = {
 	delete_memo: 'write',
 	create_draft: 'write',
 	update_draft: 'write',
+	// Without guests. With guests it needs `send` too: see requiredLevels.
 	create_calendar_event: 'write',
 	generate_email_action_urls: 'write',
-	// As a draft. With sendImmediately they need `send`: see requiredLevel.
+	// As a draft. With sendImmediately they need `send`: see requiredLevels.
 	reply_to_email: 'write',
 	forward_email: 'write',
 
@@ -80,10 +81,18 @@ export const TOOL_LEVELS: Record<string, AccessLevel> = {
 const DRAFT_OR_SEND_TOOLS = new Set(['reply_to_email', 'forward_email']);
 const SEND_NOW = { sendImmediately: true };
 
-export function requiredLevel(toolName: string, args?: Record<string, unknown>): AccessLevel {
-	if (DRAFT_OR_SEND_TOOLS.has(toolName) && args?.sendImmediately === true) return 'send';
+/** A calendar server may email an invitation to every guest of a new event. */
+function invitesGuests(toolName: string, args?: Record<string, unknown>): boolean {
+	const guests = args?.participants;
+	return toolName === 'create_calendar_event' && guests !== undefined && !(Array.isArray(guests) && guests.length === 0);
+}
+
+/** Every level that this call needs. */
+export function requiredLevels(toolName: string, args?: Record<string, unknown>): AccessLevel[] {
+	if (DRAFT_OR_SEND_TOOLS.has(toolName) && args?.sendImmediately === true) return ['send'];
+	if (invitesGuests(toolName, args)) return ['write', 'send'];
 	const level = TOOL_LEVELS[toolName];
-	return ACCESS_LEVELS.includes(level) ? level : 'send';
+	return [ACCESS_LEVELS.includes(level) ? level : 'send'];
 }
 
 /**
@@ -104,14 +113,17 @@ export function parseLevels(stored: unknown): AccessLevel[] | undefined {
 }
 
 function levelResult(grant: Pick<Grant, 'levels'>, toolName: string, args?: Record<string, unknown>): PermissionResult {
-	const needed = requiredLevel(toolName, args);
-	if (!grant.levels || grant.levels.includes(needed)) return { allowed: true };
-	const hint = needed === 'send' && DRAFT_OR_SEND_TOOLS.has(toolName) && grant.levels.includes('write')
-		? ` Use '${toolName}' without sendImmediately:true to create a draft instead.`
-		: '';
+	const { levels } = grant;
+	const needed = levels && requiredLevels(toolName, args).find((level) => !levels.includes(level));
+	if (!needed) return { allowed: true };
+	let hint = '';
+	if (needed === 'send' && levels.includes('write')) {
+		if (DRAFT_OR_SEND_TOOLS.has(toolName)) hint = ` Use '${toolName}' without sendImmediately:true to create a draft instead.`;
+		if (invitesGuests(toolName, args)) hint = ' Guests can get an invitation by email. Leave out participants to create the event without guests.';
+	}
 	return {
 		allowed: false,
-		error: `Permission denied: '${toolName}' needs the ${needed} access level, which this connection does not have.${hint} To change its access, connect again.`,
+		error: `Permission denied: '${toolName}' needs the ${needed} access level, which this connection does not have.${hint} To change its access, connect again. This connection keeps its access until it is removed.`,
 	};
 }
 

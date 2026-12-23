@@ -30,7 +30,7 @@ async function expectNothing(worker: Worker, response: Response, status: number)
   expect(response.headers.get("Location")).toBeNull();
   const html = await response.text();
   expect(html).not.toMatch(/http-equiv="refresh"|id="token"|id="authCode"/);
-  expect([...worker.kv.store.keys()].filter((key) => /^(refresh_)?token:/.test(key))).toEqual([]);
+  expect([...worker.kv.store.keys()].filter((key) => /token:|session:/.test(key))).toEqual([]);
   return html;
 }
 
@@ -45,8 +45,9 @@ describe("the access screen", () => {
     expect(html).toContain(OWNER);
     for (const words of [
       "Search and read your email, contacts and calendars",
-      "Draft replies, move, delete and organize your email, and update your contacts and calendars",
-      "Send email after you approve each one on a page of this server", "It gets no other data", ">Switch user<", ">Allow<", ">Cancel<",
+      "Draft replies, move, delete and organize your email, and add events to your calendars",
+      "Send email after you approve each one on a web page that we open for you", "It gets no other data", "that connection keeps its access until you remove it",
+      "add guests to a calendar event, and they can get an invitation", ">Switch user<", ">Allow<", ">Cancel<",
     ]) expect(html).toContain(words);
     expect(box(html, "read")).toMatch(/disabled checked/);
     for (const level of ["write", "send"]) expect(box(html, level)).not.toMatch(/checked|disabled/);
@@ -55,8 +56,8 @@ describe("the access screen", () => {
   it.each([
     [{ SEND_APPROVAL_MODE: "off" }, "Send email on your behalf, without asking you first"],
     [{ SEND_APPROVAL_MODE: "client" }, "This server does not ask you first: the app decides if it asks"],
-    [{ SEND_APPROVAL_MODE: "typo" }, "Send email after you approve each one on a page of this server"],
-    [{ INLINE_REPLY_APPROVAL: "on" }, "Send email after you approve each one on a page of this server"],
+    [{ SEND_APPROVAL_MODE: "typo" }, "Send email after you approve each one on a web page that we open for you"],
+    [{ INLINE_REPLY_APPROVAL: "on" }, "Send email after you approve each one on a web page that we open for you"],
     [{ INLINE_REPLY_APPROVAL: "trust-client" }, "The app itself can approve replies to people you have emailed before"],
   ])("says what Send means with %j", async (vars, words) => {
     expect((await openScreen({ vars })).html).toContain(words);
@@ -80,6 +81,20 @@ describe("the access screen", () => {
     expect(box(html, "write")).not.toMatch(/disabled/);
     expect(html).toContain("Partly turned off for this account"); // delegates cannot write calendars
     expect(await expectNothing(worker, await browser.post([...hidden, ["level", "send"], ALLOW]), 400)).toContain("does not have");
+  });
+
+  it("does not store Read when the account does not have it", async () => {
+    const disabled = ["EMAIL_READ", "CONTACTS", "CALENDAR_READ", "META"];
+    const { worker, browser, html, hidden } = await openScreen({ disabled });
+    expect(box(html, "read")).not.toMatch(/checked/);
+    await browser.post([...hidden, ["level", "write"], ALLOW]).then(async (answer) => {
+      const code = leaveTarget(await answer.text()).searchParams.get("code")!;
+      const tokens = await (await redeem(worker, hidden[1][1], code)).json() as { access_levels: string[] };
+      expect(tokens.access_levels).toEqual(["write"]);
+    });
+
+    const nothing = await openScreen({ disabled });
+    expect(await expectNothing(nothing.worker, await nothing.browser.post([...nothing.hidden, ALLOW]), 400)).toContain("No access was picked");
   });
 
   it("checks the account again when the answer arrives", async () => {
@@ -144,7 +159,7 @@ describe("answers", () => {
     expect((await redeem(worker, clientId, code, { redirect_uri: "https://claude.ai/other" })).status).toBe(400);
     expect((await redeem(worker, clientId, code, { levels: "send", access_levels: "send" })).status).toBe(200);
     expect((await redeem(worker, clientId, code)).status).toBe(400);
-    const session = [...worker.kv.store].find(([key]) => key.startsWith("refresh_token:"))![1];
+    const session = [...worker.kv.store].find(([key]) => key.startsWith("level_session:"))![1];
     expect(JSON.parse(session).levels).toEqual(["read", "write"]);
   });
 
@@ -346,7 +361,9 @@ describe("sign-in stays in the browser that started it", () => {
     const worker = await makeWorker();
     worker.kv.store.set("direct-token-state:old", "{}");
     worker.kv.store.set("state:old", JSON.stringify({ client_id: "c", redirect_uri: REDIRECT, expires_at: new Date(Date.now() + 60_000).toISOString() }));
-    for (const path of ["/get-token/callback", "/mcp/callback"]) await expectNothing(worker, await worker.browser().open(`${path}?code=c&state=old`), 400);
+    for (const path of ["/get-token/callback", "/mcp/callback"]) {
+      expect(await expectNothing(worker, await worker.browser().open(`${path}?code=c&state=old`), 400)).toContain("<h1>This page is no longer valid</h1>");
+    }
     expect(worker.access.exchanges).toBe(0);
   });
 });

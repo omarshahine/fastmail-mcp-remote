@@ -107,7 +107,7 @@ A new provider can appear at once in every application that accepts all provider
 
 Only the code changes: no new binding, migration, secret or KV change. After the deploy:
 
-- Connections that exist keep the rights of their account, also after a refresh. They get levels when you connect them again.
+- Connections that exist keep the rights of their account, also after a refresh. To limit one, connect it again and then remove the old connection (see README, "See and remove connections"). Connecting again does not end the old one.
 - A sign-in that is open during the deploy fails. Start it again.
 - `INLINE_REPLY_APPROVAL=on` now means `off` (see above).
 - Links and approvals that exist keep working until they expire (at most 24 hours).
@@ -118,9 +118,14 @@ Check after the deploy, because only the live Access application can show it:
 2. Click **Switch user**. Access signs you out, asks for a login and comes back to the screen.
 3. Connect from each client that you use. Some clients open the sign-in in a popup; the pages cut the link to the window that opened them.
 4. Send one email to yourself with a Send connection, and approve it on the page.
-5. With a Write connection, create a calendar event with yourself as a guest, and check whether Fastmail sends an invitation. The Worker does not ask for one.
 
-**To go back:** `npx wrangler rollback`. Warning: the older version does not know levels. It gives every connection, also one made with Read only, the full rights of its account. Remove connections that must stay limited before you go back (see README, "See and remove connections").
+**To go back:** `npx wrangler rollback`. The older version does not know levels, so connections with levels have KV names that it does not read:
+
+- It refuses them, at a use (401) and at a refresh (`invalid_grant`). They work again when the new version is back, or connect them again in the older version, which gives them the full rights of the account.
+- Connections from before access levels keep working in both versions.
+- Action links of the new version do not work in the older one. A send approval that is open can still be approved by you until it expires (10 minutes).
+
+Cloudflare does not roll back past a Durable Object migration. If the deploy also applied one (see `migrations` in your `wrangler.jsonc`), check out the older source, keep the migrations, and deploy that.
 
 ## Configuration Reference
 

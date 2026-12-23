@@ -19,18 +19,20 @@ On-demand reference for the OAuth flow, KV layout, Code Mode and Fastmail API li
 | Key Pattern | Data | TTL |
 |-------------|------|-----|
 | `state:{id}`, `direct-token-state:{id}`, `send-approval-auth:{id}` | One sign-in through Access: what it is for, browser hash, nonce, PKCE verifier | 10 min |
-| `token:{hash}` | Access token info, including `refresh_token_hash` session link | 30 days, sliding on valid use |
-| `refresh_token:{hash}` | Session identity, scope, `levels` and `revoked` kill switch, shared by all access descendants. The key metadata has `client`, `levels`, `created_at` | None |
+| `level_token:{hash}` | Access token info, including `levels` and the `refresh_token_hash` session link | 30 days, sliding on valid use |
+| `level_session:{hash}` | Session identity, scope, `levels` and `revoked` kill switch, shared by all access descendants. The key metadata has `client`, `levels`, `created_at` | None |
+| `token:{hash}`, `refresh_token:{hash}` | The same two records of a connection from before access levels, without `levels` | As above |
 | `refresh_token_usage:{hash}` | Latest access-token hash and refresh time (audit only) | 90 days |
 | `client:{id}` | Registered client info | 90 days |
 
 OAuth authorization codes live for one minute in the `AUTHORIZATION_CODES`
-Durable Object namespace. Each code has its own object so redemption is atomic.
+Durable Object namespace, with names `level_code:<code>`. Each code has its own
+object so redemption is atomic.
 The consent records of the access screen use the same namespace with names
 `consent:<token>` (10 minutes, one use). `/mcp/token` never accepts them.
 
-Access validation and refresh grants both reject missing or revoked refresh
-records. Setting `revoked: true` or deleting `refresh_token:{hash}` revokes the
+Access validation and refresh grants both reject missing or revoked session
+records. Setting `revoked: true` on the session record or deleting it revokes the
 session's already-issued access tokens as KV changes propagate. Usage metadata
 does not grant authority and cannot undo revocation. Legacy access records without
 a session link fail closed; refresh them or sign in again (`fastmail auth`). The
@@ -43,12 +45,13 @@ refresh record remains its backing revocable session.
 
 ## Access Levels
 
-`src/access-levels.ts` is the only place that decides. `TOOL_LEVELS` gives each tool `read`, `write` or `send`; an unlisted tool needs `send` and fails a test. `reply_to_email` and `forward_email` need `write` for a draft and `send` with `sendImmediately: true`.
+`src/access-levels.ts` is the only place that decides. `TOOL_LEVELS` gives each tool `read`, `write` or `send`; an unlisted tool needs `send` and fails a test. `reply_to_email` and `forward_email` need `write` for a draft and `send` with `sendImmediately: true`. `create_calendar_event` needs `write`, and `send` as well when it has `participants`: the calendar server may email them, and the Worker cannot prevent that.
 
 - `authorizeTool` (every tool call, also in Code Mode) and `visibleToolsFor` (`tools/list`) need the account config AND the levels of the connection.
 - `authorizeLaterUse` is for action URLs, attachment links and send approvals, which are used without a Bearer token. It reads the session record of the connection that made them, and `ALLOWED_USERS`, again.
 - Levels are stored on the code, the access token and the session record. An access token whose levels differ from its session is refused. A refresh copies the levels of the session.
-- A record without `levels` is from before access levels and keeps the account rights. An unreadable value gives no rights. A code without levels is refused.
+- Records with levels have KV and code names of their own (`grantKeys`). A version from before levels does not find them and refuses the connection, instead of giving it all rights after a rollback. Never write a record with levels under an old name.
+- A record without `levels` under an old name is from before access levels and keeps the account rights. An unreadable value, or a record without levels under a new name, gives no rights. A code without levels is refused.
 
 Our pages use `Referrer-Policy: no-referrer`, so browsers send `Origin: null` with their form posts. `isFromThisSite` then needs `Sec-Fetch-Site: same-origin`, which a page cannot set.
 

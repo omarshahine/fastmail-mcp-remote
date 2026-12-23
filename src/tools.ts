@@ -21,7 +21,7 @@ import { z } from "zod";
 import { marked } from "marked";
 import { formatEmailAsMarkdown, htmlToMarkdown } from "./html-to-markdown";
 import { FastmailAuth } from "./fastmail-auth";
-import { JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
+import { allAttachments, JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
 import { ContactsCalendarClient } from "./contacts-calendar";
 import { getPermissionsConfig, getUserConfig, TOOL_CATEGORIES } from "./permissions";
 import { authorizeTool, visibleToolsFor, type Grant } from "./access-levels";
@@ -578,7 +578,7 @@ function extractForwardBlock(draft: any): { forwardText: string; forwardHtml: st
 
 /** The original email's attachments (including inline cid: images), re-referenced by blobId. */
 function forwardedAttachments(original: any) {
-  return (original.attachments || [])
+  return allAttachments(original)
     .filter((att: any) => att.blobId)
     .map((att: any) => ({
       blobId: att.blobId,
@@ -2122,7 +2122,7 @@ export function registerAllTools(
   if (shouldRegister("create_calendar_event")) {
     server.tool(
       "create_calendar_event",
-      "Create a new calendar event",
+      "Create a new calendar event. With participants it also needs the Send access level, because guests can get an invitation by email.",
       {
         calendarId: z.string().describe("ID of the calendar to create the event in"),
         title: z.string().describe("Event title"),

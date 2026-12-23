@@ -433,6 +433,7 @@ app.post("/api/action/:action/:emailId", async (c) => {
   const mid = c.req.query("mid") || "";
   const expStr = c.req.query("exp") || "0";
   const sig = c.req.query("sig") || "";
+  const id = c.req.query("id") || "";
   const exp = parseInt(expStr, 10);
   const cors = corsHeaders(c.env, c.req.header("Origin") ?? null);
 
@@ -453,7 +454,7 @@ app.post("/api/action/:action/:emailId", async (c) => {
     return c.json({ ok: false, error: "Server misconfigured." }, { status: 500, headers: cors });
   }
 
-  const valid = await verifyAction(action, emailId, mid, exp, sig, signingKey);
+  const valid = await verifyAction(action, emailId, mid, exp, sig, signingKey, id);
   if (!valid) {
     return c.json({ ok: false, error: "Invalid or expired signature." }, { status: 403, headers: cors });
   }

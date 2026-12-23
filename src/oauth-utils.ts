@@ -519,9 +519,34 @@ export async function slideClientRegistrationTtl(
 	}
 }
 
+/**
+ * KV names of a grant's records. A grant with access levels has names of its
+ * own: a version from before levels does not find it and refuses it, instead of
+ * giving it the full rights of the account after a rollback.
+ */
+export function grantKeys(hasLevels: boolean): { access: string; session: string } {
+	return hasLevels
+		? { access: 'level_token:', session: 'level_session:' }
+		: { access: 'token:', session: 'refresh_token:' };
+}
+
+async function readGrantRecord<T extends { levels?: unknown }>(
+	kv: KVNamespace,
+	kind: 'access' | 'session',
+	hash: string,
+): Promise<{ key: string; data: T } | null> {
+	for (const hasLevels of [true, false]) {
+		const key = grantKeys(hasLevels)[kind] + hash;
+		const data = await kv.get<T>(key, 'json');
+		// Under a levels name, a record without levels is damaged: no rights.
+		if (data) return { key, data: hasLevels && data.levels === undefined ? { ...data, levels: [] } : data };
+	}
+	return null;
+}
+
 /** The session record behind a grant, or null when it is gone or revoked. */
 export async function readSession(kv: KVNamespace, sessionHash: string): Promise<OAuthRefreshTokenData | null> {
-	const session = await kv.get<OAuthRefreshTokenData>(`refresh_token:${sessionHash}`, 'json');
+	const session = (await readGrantRecord<OAuthRefreshTokenData>(kv, 'session', sessionHash))?.data;
 	return session && !session.revoked ? session : null;
 }
 
@@ -556,18 +581,18 @@ export async function validateAccessToken(
 	levels?: unknown;
 } | null> {
 	const tokenHash = await hashToken(token);
-	const data = await kv.get<OAuthTokenData>(`token:${tokenHash}`, 'json');
-
-	if (!data || isExpired(data.expires_at)) {
+	const stored = await readGrantRecord<OAuthTokenData>(kv, 'access', tokenHash);
+	if (!stored || isExpired(stored.data.expires_at)) {
 		return null;
 	}
+	const { key: tokenKey, data } = stored;
 
 	// ALLOWED_USERS is the deployment's immediate revocation control. Check it
 	// before either sliding TTL so a removed identity cannot keep its bearer
 	// token or client registration alive through continued use.
 	if (!isUserAllowed(data.user_login, allowedUsers)) {
 		try {
-			await kv.delete(`token:${tokenHash}`);
+			await kv.delete(tokenKey);
 		} catch (e) {
 			console.warn(`[oauth] Failed to delete token for unauthorized user (non-fatal): ${e}`);
 		}
@@ -591,7 +616,7 @@ export async function validateAccessToken(
 	try {
 		data.expires_at = getExpiresAt(TOKEN_TTL_SECONDS);
 		if (slideClient) data.client_ttl_slid_at = new Date().toISOString();
-		await kv.put(`token:${tokenHash}`, JSON.stringify(data), {
+		await kv.put(tokenKey, JSON.stringify(data), {
 			expirationTtl: TOKEN_TTL_SECONDS,
 		});
 	} catch (e) {

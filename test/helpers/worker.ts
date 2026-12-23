@@ -219,8 +219,8 @@ export function redeem(worker: Worker, clientId: string, code: string, extra: Re
 
 export async function readRpc(response: Response): Promise<any> {
   const text = await response.text();
-  const line = text.split("\n").find((l) => l.startsWith("data:"));
-  return JSON.parse(line ? line.slice(5) : text);
+  if (!response.headers.get("Content-Type")?.startsWith("text/event-stream")) return JSON.parse(text);
+  return JSON.parse(text.split("\n").find((line) => line.startsWith("data:"))!.slice(5));
 }
 
 /** `modern` adds the 2026-07-28 envelope and declares MCP Apps, and `elicitation` when given. */

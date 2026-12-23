@@ -36,13 +36,16 @@ async function create(env: Env, name: string, data: StoredRecord): Promise<void>
   if (!result.ok) throw new Error(result.error);
 }
 
+// A code carries access levels. Under a name of its own, a version from before
+// levels does not find it and cannot turn it into a connection with full rights.
+const CODE_PREFIX = "level_code:";
+
 export function createAuthorizationCode(env: Env, code: string, data: OAuthCodeData): Promise<void> {
-  return create(env, code, data);
+  return create(env, CODE_PREFIX + code, data);
 }
 
 async function readCode(env: Env, code: string, path: "/inspect" | "/consume"): Promise<OAuthCodeData | null> {
-  if (code.startsWith(CONSENT_PREFIX)) return null;
-  const result = await callCodeStore(env, code, path, path === "/inspect" ? "GET" : "POST");
+  const result = await callCodeStore(env, CODE_PREFIX + code, path, path === "/inspect" ? "GET" : "POST");
   return result.ok && !isConsent(result.code) ? result.code : null;
 }
 
