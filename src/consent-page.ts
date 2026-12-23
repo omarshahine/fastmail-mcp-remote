@@ -155,7 +155,8 @@ function offSentences(parts: string[]): string {
 export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessLevel, LevelText> {
 	const can = (tool: string, args?: Record<string, unknown>) => isToolAllowed(userConfig, tool, args).allowed;
 
-	// META is not named here: its one tool lists functions and reads nothing from the account.
+	// META is not a part here: its one tool reads no email, contacts or calendars. It gives the
+	// functions, the sign-in address and the role, which the row says when nothing else is on.
 	const readable: [string, boolean][] = [
 		['email', can('get_email')],
 		['contacts', can('list_contacts')],
@@ -176,7 +177,7 @@ export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessL
 	const writeOff = [
 		!drafts && !replies ? 'Drafts are'
 			: !drafts ? 'Creating new drafts and editing drafts is'
-			: !replies ? 'Reply and forward drafts are' : '',
+			: !replies ? 'Creating reply and forward drafts is' : '',
 		organize ? '' : 'Moving, deleting and organizing email is',
 		events ? '' : 'Adding calendar events is',
 	];
@@ -199,7 +200,7 @@ export function describeLevels(env: Env, userConfig: UserConfig): Record<AccessL
 	const onlyReadingOff = readOff.some((name) => usedElsewhere[name]);
 	return {
 		read: {
-			on: readOn.length ? `Search and read your ${list(readOn)}` : 'See which functions it may use',
+			on: readOn.length ? `Search and read your ${list(readOn)}` : 'See which functions it may use, your sign-in address and your role',
 			off: offSentences([
 				readOff.length === 0 ? ''
 					: onlyReadingOff ? `Reading ${list(readOff)} is`

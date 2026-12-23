@@ -67,7 +67,7 @@ describe("the text of each level says only what is on", () => {
       read: "Search and read your email. Always on. Reading contacts and calendars is off for this account.",
     }],
     ["nothing to read", ["EMAIL_READ", "CONTACTS", "CALENDAR_READ"], {
-      read: "See which functions it may use. Always on. Reading email, contacts and calendars is off for this account.",
+      read: "See which functions it may use, your sign-in address and your role. Always on. Reading email, contacts and calendars is off for this account.",
     }],
     ["only calendar writes off", ["CALENDAR_WRITE"], {
       write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
@@ -80,9 +80,9 @@ describe("the text of each level says only what is on", () => {
     ["new drafts off", ["DRAFT"], {
       write: "Draft replies and forwards, move, delete and organize your email, and add events to your calendars. Creating new drafts and editing drafts is off for this account.",
     }],
-    ["META off: not named, because its one tool reads nothing from the account", ["META"], {}],
+    ["META off: not named, because its one tool reads no email, contacts or calendars", ["META"], {}],
     ["replies off", ["REPLY"], {
-      write: "Draft new emails, move, delete and organize your email, and add events to your calendars. Reply and forward drafts are off for this account.",
+      write: "Draft new emails, move, delete and organize your email, and add events to your calendars. Creating reply and forward drafts is off for this account.",
       send: `New emails and copies ${WAIT}. ${INVITATIONS}. Sending replies and forwards is off for this account.`,
     }],
     // A guest needs the right to send new email too, so there are no invitations here.
