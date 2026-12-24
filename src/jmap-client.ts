@@ -1,6 +1,6 @@
 import { FastmailAuth } from './fastmail-auth';
 import { bodyPartValues } from './email-body';
-import { digestSendSnapshot, type SendApprovalSnapshot } from './send-approval';
+import { digestSendSnapshot, DraftGoneError, type SendApprovalSnapshot } from './send-approval';
 
 export interface JmapSession {
   apiUrl: string;
@@ -80,6 +80,26 @@ export interface JmapEmailAttachment {
   size?: number;
   disposition?: 'attachment' | 'inline';
   cid?: string;
+}
+
+/** A picture, sound or video that JMAP lists in the body and not as an attachment. */
+const isMediaPart = (part: any): boolean => /^(image|audio|video)\//i.test(part.type ?? '');
+
+/**
+ * Everything an email carries besides its text. JMAP's `attachments` leaves out
+ * inline media that is not part of the HTML: by RFC 8621 section 4.1.4 it is only in
+ * `textBody` and `htmlBody`.
+ */
+export function allAttachments(email: { attachments?: any[]; textBody?: any[]; htmlBody?: any[] }): any[] {
+  const all = [...(email.attachments ?? [])];
+  const id = (part: any) => part.partId ?? part.blobId;
+  const seen = new Set(all.map(id));
+  for (const part of [...(email.textBody ?? []), ...(email.htmlBody ?? [])]) {
+    if (!isMediaPart(part) || seen.has(id(part))) continue;
+    seen.add(id(part));
+    all.push(part);
+  }
+  return all;
 }
 
 /** JMAP Email body part reference */
@@ -179,6 +199,18 @@ export function decodeBase64(content: string): Uint8Array {
     bytes[i] = binaryString.charCodeAt(i);
   }
 
+  return bytes;
+}
+
+function decodeUploadContent(content: string): Uint8Array {
+  const bytes = decodeBase64(content);
+
+  if (bytes.length > MAX_UPLOAD_SIZE) {
+    throw new Error(
+      `Attachment is too large (${Math.round(bytes.length / 1024 / 1024)}MB). ` +
+      `Maximum upload size is ${MAX_UPLOAD_SIZE / 1024 / 1024}MB.`
+    );
+  }
   return bytes;
 }
 
@@ -289,23 +321,15 @@ export class JmapClient {
   }
 
   async uploadBlob(content: string, mimeType: string): Promise<UploadedBlob> {
+    validateMimeType(mimeType);
+    return this.uploadBlobBytes(decodeUploadContent(content), mimeType);
+  }
+
+  private async uploadBlobBytes(bytes: Uint8Array, mimeType: string): Promise<UploadedBlob> {
     const session = await this.getSession();
 
     if (!session.uploadUrl) {
       throw new Error('Upload capability not available in session');
-    }
-
-    // Validate MIME type
-    validateMimeType(mimeType);
-
-    // Decode and validate base64 content
-    const bytes = decodeBase64(content);
-
-    if (bytes.length > MAX_UPLOAD_SIZE) {
-      throw new Error(
-        `Attachment is too large (${Math.round(bytes.length / 1024 / 1024)}MB). ` +
-        `Maximum upload size is ${MAX_UPLOAD_SIZE / 1024 / 1024}MB.`
-      );
     }
 
     // Build upload URL with accountId
@@ -343,23 +367,19 @@ export class JmapClient {
    * @returns Array of uploaded attachment metadata
    */
   private async uploadAttachments(attachments?: AttachmentInput[]): Promise<UploadedAttachment[]> {
-    if (!attachments || attachments.length === 0) {
-      return [];
-    }
+    // Decode and validate the entire batch before starting any uploads.
+    const validatedAttachments = (attachments ?? []).map(({ filename, mimeType, content }) => {
+      validateFilename(filename);
+      validateMimeType(mimeType);
+      return { filename, mimeType, bytes: decodeUploadContent(content) };
+    });
 
-    // Validate all attachments first before uploading
-    for (const attachment of attachments) {
-      validateFilename(attachment.filename);
-      validateMimeType(attachment.mimeType);
-    }
-
-    // Upload in parallel for better performance
-    const uploadPromises = attachments.map(async (attachment) => {
-      const uploaded = await this.uploadBlob(attachment.content, attachment.mimeType);
+    const uploadPromises = validatedAttachments.map(async ({ filename, mimeType, bytes }) => {
+      const uploaded = await this.uploadBlobBytes(bytes, mimeType);
       return {
         blobId: uploaded.blobId,
-        type: attachment.mimeType,
-        name: attachment.filename,
+        type: mimeType,
+        name: filename,
         size: uploaded.size
       };
     });
@@ -793,8 +813,8 @@ export class JmapClient {
       ],
     });
     const draft = response.methodResponses[0][1].list?.[0];
-    if (!draft) throw new Error(`Draft not found: ${draftId}`);
-    if (draft.keywords?.$draft !== true) throw new Error('Email is no longer a draft');
+    if (!draft) throw new DraftGoneError(`Draft not found: ${draftId}`);
+    if (draft.keywords?.$draft !== true) throw new DraftGoneError('Email is no longer a draft');
     if (!draft.blobId) throw new Error('Draft has no immutable raw-message identifier');
 
     const bodyText = (parts: any[] | undefined) => (parts || [])
@@ -813,7 +833,7 @@ export class JmapClient {
       subject: draft.subject || '',
       textBody: bodyText(draft.textBody),
       htmlBody: bodyText(draft.htmlBody),
-      attachments: (draft.attachments || []).map((attachment: any) => ({
+      attachments: allAttachments(draft).map((attachment: any) => ({
         blobId: attachment.blobId || '',
         name: attachment.name || '',
         type: attachment.type || 'application/octet-stream',
@@ -930,7 +950,8 @@ export class JmapClient {
    *
    * Everything except the body is preserved from the existing draft: recipients,
    * subject, From identity, threading headers (inReplyTo/references), mailboxes, and
-   * attachments (re-referenced by blobId — no re-upload). Callers pass the final
+   * existing attachments (re-referenced by blobId). New attachments are uploaded
+   * and appended to the replacement draft. Callers pass the final
    * text/HTML body (any reply quote already appended), matching createDraft's contract.
    *
    * The create runs first as its own request; the destroy only runs once we have a
@@ -943,6 +964,7 @@ export class JmapClient {
     textBody?: string;
     htmlBody?: string;
     draft?: any;
+    attachments?: AttachmentInput[];
   }): Promise<string> {
     const session = await this.getSession();
 
@@ -981,15 +1003,18 @@ export class JmapClient {
       ...(existing.references && { references: existing.references }),
     };
 
-    // Preserve attachments (including inline cid: images) by blobId — no re-upload.
-    if (existing.attachments && existing.attachments.length > 0) {
-      emailObject.attachments = existing.attachments.map((att: any) => ({
-        blobId: att.blobId,
-        type: att.type,
-        name: att.name,
-        ...(att.cid && { cid: att.cid }),
-        ...(att.disposition && { disposition: att.disposition }),
-      }));
+    // Preserve attachments (including inline cid: images) by blobId.
+    const existingAttachments = allAttachments(existing).map((att: JmapEmailAttachment) => ({
+      blobId: att.blobId,
+      type: att.type,
+      name: att.name,
+      ...(att.cid && { cid: att.cid }),
+      ...(att.disposition && { disposition: att.disposition }),
+    }));
+    const uploadedAttachments = await this.uploadAttachments(params.attachments);
+    const draftAttachments = [...existingAttachments, ...this.toJmapAttachments(uploadedAttachments)];
+    if (draftAttachments.length > 0) {
+      emailObject.attachments = draftAttachments;
     }
 
     // 1. Create the replacement draft first — never destroy before we have a good copy.
@@ -1261,7 +1286,7 @@ export class JmapClient {
     // fails the clone with `invalidProperties`. Keep only true text/* parts that aren't
     // text/html — usually empty for HTML-only emails, in which case textBody is omitted.
     const textBodyParts = (source.textBody || [])
-      .filter((p: any) => p.type !== 'text/html')
+      .filter((p: any) => p.type !== 'text/html' && !isMediaPart(p))
       .map((p: any) => ({ partId: p.partId, type: p.type }));
 
     const cloneEmail: JmapEmailObject = {
@@ -1273,13 +1298,14 @@ export class JmapClient {
       bcc: params.bcc?.map(e => ({ email: e })) || [],
       subject: source.subject,
       ...(textBodyParts.length > 0 && { textBody: textBodyParts }),
-      htmlBody: (source.htmlBody || []).map((p: any) => ({ partId: p.partId, type: p.type })),
+      htmlBody: (source.htmlBody || []).filter((p: any) => !isMediaPart(p)).map((p: any) => ({ partId: p.partId, type: p.type })),
       bodyValues: source.bodyValues || {},
     };
 
     // Preserve attachments (including inline cid: images) by blobId — no re-upload needed
-    if (source.attachments && source.attachments.length > 0) {
-      cloneEmail.attachments = source.attachments.map((att: any) => ({
+    const sourceAttachments = allAttachments(source);
+    if (sourceAttachments.length > 0) {
+      cloneEmail.attachments = sourceAttachments.map((att: any) => ({
         blobId: att.blobId,
         type: att.type,
         name: att.name,

@@ -1,7 +1,7 @@
 import { SendApprovalStore } from "../../src/send-approval";
 
 export class MemoryStorage {
-  private values = new Map<string, unknown>();
+  readonly values = new Map<string, unknown>();
   alarm?: number;
 
   async get<T>(key: string): Promise<T | undefined> {

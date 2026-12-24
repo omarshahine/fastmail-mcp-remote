@@ -8,6 +8,7 @@ import {
   type SendApprovalRecord,
   type SendApprovalSnapshot,
 } from "../src/send-approval";
+import { executeApprovedSend } from "../src/send-execution";
 import { registerAllTools, type ToolContext } from "../src/tools";
 import { MemoryState, approvalNamespace } from "./helpers/approval-store";
 
@@ -192,6 +193,7 @@ function registeredSendTools(
     SEND_APPROVAL_MODE: "required",
     WORKER_URL: "https://mail.example.test",
     SEND_APPROVALS: approvalNamespace(),
+    INLINE_REPLY_APPROVAL: "trust-client",
     ...options.env,
   } as unknown as Env;
   const context: ToolContext = {
@@ -311,33 +313,54 @@ describe("outbound tool approval gate", () => {
     expect(client.sendCopy).not.toHaveBeenCalled();
   });
 
-  it("prepares an immediate reply as a draft without calling direct send", async () => {
+  it("requires browser approval and submits the same reply draft with its attachments", async () => {
+    const attachments = [{ filename: "example.txt", mimeType: "text/plain", content: "YQ==" }];
+    const approvedSnapshot = {
+      ...snapshot("Re: Question"),
+      attachments: [{ blobId: "blob-1", name: "example.txt", type: "text/plain", size: 1 }],
+    };
     const client = {
       getEmailById: vi.fn().mockResolvedValue({
         from: [{ email: "recipient@example.com" }],
         subject: "Question",
-        messageId: ["message-1"],
-        references: [],
-        receivedAt: new Date().toISOString(),
-        textBody: [],
-        htmlBody: [],
-        bodyValues: {},
+        receivedAt: "2026-01-01T00:00:00Z",
       }),
       createDraft: vi.fn().mockResolvedValue("draft-reply"),
-      getDraftApprovalSnapshot: vi.fn().mockResolvedValue(snapshot("Re: Question")),
+      getIdentities: vi.fn().mockResolvedValue([{ email: "sender@example.com" }]),
+      findPreviouslySentRecipients: vi.fn().mockResolvedValue(new Set(approvedSnapshot.to)),
+      getDraftApprovalSnapshot: vi.fn().mockResolvedValue(approvedSnapshot),
       sendEmail: vi.fn(),
+      submitDraft: vi.fn().mockResolvedValue("submission-1"),
     };
-    const handler = registeredSendTools(client).get("reply_to_email")!;
-    await handler({
+    const env = {
+      ALLOWED_USERS: "sender@example.com",
+      SEND_APPROVALS: approvalNamespace(),
+      INLINE_REPLY_APPROVAL: "trust-client",
+      OAUTH_KV: { get: vi.fn().mockResolvedValue({
+        default_role: "admin", default_disabled_categories: [], users: {},
+      }) },
+    };
+    const approvalEnv = env as unknown as Env;
+    const handler = registeredSendTools(client, undefined, { apps: true, env }).get("reply_to_email")!;
+    const result = await handler({
       emailId: "source-1",
       body: "Answer",
-      replyAll: false,
       sendImmediately: true,
-      excludeQuote: false,
+      attachments,
     }, {});
 
-    expect(client.createDraft).toHaveBeenCalledOnce();
+    expect(client.createDraft).toHaveBeenCalledWith(expect.objectContaining({ attachments }));
     expect(client.sendEmail).not.toHaveBeenCalled();
+    expect(client.submitDraft).not.toHaveBeenCalled();
+    expect(result.structuredContent.inlineApproval).toBe(false);
+    const record = await getSendApproval(approvalEnv, result.structuredContent.approvalId);
+    expect(record?.draftId).toBe("draft-reply");
+    const digest = await digestSendSnapshot(approvedSnapshot);
+    expect(record?.payloadDigest).toBe(digest);
+
+    const outcome = await executeApprovedSend(approvalEnv, client as unknown as JmapClient, record!, "sender@example.com");
+    expect(outcome.kind).toBe("sent");
+    expect(client.submitDraft).toHaveBeenCalledWith("draft-reply", digest);
   });
   describe("inline reply approval marking", () => {
     function replyClient(overrides: Record<string, any> = {}) {
@@ -365,7 +388,7 @@ describe("outbound tool approval gate", () => {
     };
 
     it("marks a reply to a previously emailed sender as inline-eligible", async () => {
-      const env = { SEND_APPROVALS: approvalNamespace(), WORKER_URL: "https://mail.example.test" };
+      const env = { SEND_APPROVALS: approvalNamespace(), WORKER_URL: "https://mail.example.test", INLINE_REPLY_APPROVAL: "trust-client" };
       const handler = registeredSendTools(replyClient(), undefined, { apps: true, env }).get("reply_to_email")!;
       const result = await handler(replyArgs, {});
 

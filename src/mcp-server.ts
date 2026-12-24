@@ -17,6 +17,7 @@ import { registerAllTools, buildToolContext, legacyShapedModernServer } from "./
 import type { SendApprovalRequestState } from "./send-approval";
 import type { BulkConfirmRequestState } from "./bulk-confirm";
 import { UI_EXTENSION_ID } from "./apps/constants";
+import type { Grant } from "./access-levels";
 import { MAX_TOOL_INPUT_ELEMENTS } from "./mcp-input";
 
 /** Opaque state carried across input-required rounds. */
@@ -28,15 +29,15 @@ export interface McpRequestStateCodec {
 }
 
 /**
- * HMAC codec for `requestState`, bound to the authenticated user and the
- * request method so a state minted for one user or method cannot be replayed
- * against another.
+ * HMAC codec for `requestState`, bound to the authenticated user, the
+ * connection and the request method, so a state minted for one of them cannot
+ * be replayed against another.
  */
-export function createMcpRequestStateCodec(env: Env, userLogin: string): McpRequestStateCodec {
+export function createMcpRequestStateCodec(env: Env, grant: Pick<Grant, "id" | "userLogin">): McpRequestStateCodec {
   return createRequestStateCodec<ModernRequestState>({
     key: env.ACTION_SIGNING_KEY,
     ttlSeconds: 10 * 60,
-    bind: (context) => `${userLogin}\0${context.mcpReq.method}`,
+    bind: (context) => `${grant.userLogin}\0${grant.id}\0${context.mcpReq.method}`,
   });
 }
 
@@ -71,7 +72,7 @@ function declaresUiExtension(parsedBody: unknown): boolean {
 
 export function createFastmailMcpServer(input: {
   env: Env;
-  userLogin: string;
+  grant: Grant;
   visibleTools?: Set<string>;
   requestStateCodec: McpRequestStateCodec;
   /** Register MCP Apps resources, `ui_*` tools and tool `_meta.ui`. */
@@ -79,7 +80,7 @@ export function createFastmailMcpServer(input: {
   /** Register `ui_approve_send` and mark low-risk replies for inline approval. */
   inlineApproval?: boolean;
 }): McpServer {
-  const { env, userLogin, visibleTools, requestStateCodec, apps, inlineApproval = false } = input;
+  const { env, grant, visibleTools, requestStateCodec, apps, inlineApproval = false } = input;
   const server = new McpServer(
     { name: "Fastmail MCP Remote", version: "1.0.0" },
     {
@@ -98,7 +99,7 @@ export function createFastmailMcpServer(input: {
       },
     },
   );
-  const toolContext = buildToolContext(env, userLogin, {
+  const toolContext = buildToolContext(env, grant, {
     getClientCapabilities: () => server.server.getClientCapabilities(),
     mintRequestState: (state, context) => requestStateCodec.mint(state, context),
   });

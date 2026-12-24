@@ -1,6 +1,10 @@
 /**
  * OAuth Handler for MCP Server (KV-based)
  * Adapted from travel-hub for KV storage instead of D1
+ *
+ * Flow: a client (or /get-token) starts at Access, the callback verifies the
+ * person and shows the access screen, and only the answer to that screen makes
+ * an authorization code or a token.
  */
 
 import {
@@ -15,20 +19,22 @@ import {
 	isLoopbackHost,
 	verifyCodeChallenge,
 	validateRefreshToken,
-	verifyAccessIdToken,
 	slideClientRegistrationTtl,
 	type DeferWork,
 	STATE_TTL_SECONDS,
 	CODE_TTL_SECONDS,
+	CONSENT_TTL_SECONDS,
 	TOKEN_TTL_SECONDS,
 	CLIENT_TTL_SECONDS,
 	DEFAULT_SCOPE,
+	grantKeys,
 	REFRESH_TOKEN_USAGE_PREFIX,
 	REFRESH_TOKEN_USAGE_TTL_SECONDS,
-	getAccessBaseUrl,
 	resolveAccessTeamName,
+	type AccessIdTokenClaims,
+	type AccessRequest,
+	type ConsentRecord,
 	type OAuthStateData,
-	type OAuthCodeData,
 	type OAuthTokenData,
 	type OAuthRefreshTokenData,
 	type OAuthRefreshTokenUsage,
@@ -36,17 +42,44 @@ import {
 } from './oauth-utils';
 import {
 	consumeAuthorizationCode,
+	consumeConsent,
 	createAuthorizationCode,
+	createConsent,
 	inspectAuthorizationCode,
+	inspectConsent,
 } from './oauth-code-store';
+import { ACCESS_LEVELS, levelAvailability, type AccessLevel } from './access-levels';
+import {
+	isFromThisSite,
+	ACCESS_TEAM_NAME_ERROR,
+	canFinishSignIn,
+	finishAccessSignIn,
+	isSameBrowser,
+	signOutThen,
+	startAccessSignIn,
+} from './access-signin';
+import { cleanClientName, consentPage, describeLevels, leavePage, messagePage, tryAgainPage } from './consent-page';
+import { escapeHtml, generateNonce, htmlSecurityHeaders } from './html';
+import { readLimitedText } from './mcp-input';
+import { getPermissionsConfig, getUserConfig, isReadFailure } from './permissions';
 
-const ACCESS_TEAM_NAME_ERROR = 'ACCESS_TEAM_NAME is not configured or is not a valid Cloudflare Access team name';
+/** Far more than the access form or a token request needs. */
+const MAX_FORM_BYTES = 64 * 1024;
+/** Real names are far shorter. A sign-in stores the name, and a huge one breaks that. */
+const MAX_CLIENT_NAME_LENGTH = 1000;
 
 // Issue a paired access token + refresh token and persist both in KV.
 // Refresh tokens have no KV TTL — they live until explicitly revoked.
 async function issueTokenPair(
 	kv: KVNamespace,
-	args: { client_id: string; user_id: string; user_login: string; scope: string | null }
+	args: {
+		client_id: string;
+		client_name?: string | null;
+		user_id: string;
+		user_login: string;
+		scope: string | null;
+		levels: AccessLevel[];
+	}
 ): Promise<{ access_token: string; refresh_token: string; expires_in: number }> {
 	const accessToken = generateToken();
 	const refreshToken = generateToken();
@@ -59,10 +92,12 @@ async function issueTokenPair(
 		user_id: args.user_id,
 		user_login: args.user_login,
 		scope: args.scope,
+		levels: args.levels,
 		expires_at: tokenExpiresAt,
 		refresh_token_hash: refreshTokenHash,
 	};
-	await kv.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
+	const keys = grantKeys(true);
+	await kv.put(keys.access + accessTokenHash, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,
 	});
 
@@ -71,10 +106,18 @@ async function issueTokenPair(
 		user_id: args.user_id,
 		user_login: args.user_login,
 		scope: args.scope,
+		levels: args.levels,
 		access_token_hash: accessTokenHash,
 		created_at: new Date().toISOString(),
 	};
-	await kv.put(`refresh_token:${refreshTokenHash}`, JSON.stringify(refreshData));
+	// The metadata makes `wrangler kv key list` a readable list of connections.
+	await kv.put(keys.session + refreshTokenHash, JSON.stringify(refreshData), {
+		metadata: {
+			client: cleanClientName(args.client_name),
+			levels: args.levels,
+			created_at: refreshData.created_at,
+		},
+	});
 
 	return {
 		access_token: accessToken,
@@ -168,22 +211,24 @@ export async function handleAuthorize(request: Request, env: Env, url: URL): Pro
 	// ALL clients — registered or not — so open dynamic registration can never
 	// whitelist an attacker-controlled origin and phish an auth code to it
 	// (the unregistered→any-https fallback that made this exploitable is gone).
-	const isOOBUri = redirectUri === 'urn:ietf:wg:oauth:2.0:oob' || redirectUri.startsWith('oob:');
+	const isOOBUri = isOutOfBand(redirectUri);
 	if (!isAllowedRedirectUri(redirectUri, url.origin, env.ALLOWED_REDIRECT_HOSTS)) {
 		return new Response('Invalid redirect_uri', { status: 400 });
 	}
+	const lookup = env.OAUTH_KV.get(`client:${clientId}`);
+	// The manual flow needs only the name, and its client_id can be longer than a KV key.
+	const clientJson = isOOBUri ? await lookup.catch(() => null) : await lookup;
+	const client = clientJson ? (JSON.parse(clientJson) as OAuthClientData) : null;
 	if (!isOOBUri) {
 		// Every redirecting client must be registered. The host allowlist is a
 		// deployment boundary, not a substitute for binding a client_id to its
 		// declared callbacks. OOB remains available for explicit manual flows.
-		const clientJson = await env.OAUTH_KV.get(`client:${clientId}`);
-		if (!clientJson) {
+		if (!client) {
 			return new Response('Invalid client_id', { status: 400 });
 		}
-		const clientData = JSON.parse(clientJson) as OAuthClientData;
 		// Loopback URIs match on scheme+host+path but ignore the port because
 		// native/CLI clients bind an ephemeral port at runtime (RFC 8252 §7.3).
-		if (!redirectUriMatchesRegistered(redirectUri, clientData.redirect_uris)) {
+		if (!redirectUriMatchesRegistered(redirectUri, client.redirect_uris)) {
 			return new Response('Invalid redirect_uri', { status: 400 });
 		}
 	}
@@ -195,181 +240,303 @@ export async function handleAuthorize(request: Request, env: Env, url: URL): Pro
 		return new Response('PKCE (code_challenge with S256) is required for non-OOB flows', { status: 400 });
 	}
 
-	// Generate state and store OAuth parameters in KV
-	const state = generateState();
-	const combinedState = clientState ? `${state}:${clientState}` : state;
-	const expiresAt = getExpiresAt(STATE_TTL_SECONDS);
-
-	// The Access team comes only from deployment config. A `team_name` query
-	// parameter (sent by older CLI versions) is ignored.
-	const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-	if (!teamName) {
-		return new Response(ACCESS_TEAM_NAME_ERROR, { status: 500 });
-	}
-
-	const stateData: OAuthStateData = {
+	return startFlow(request, env, url.origin, CLIENT_FLOW, {
 		client_id: clientId,
+		// The manual flow accepts any client_id. Show the name only for an app that registered this flow.
+		client_name: client && (!isOOBUri || client.redirect_uris.includes(redirectUri)) ? client.client_name : null,
 		redirect_uri: redirectUri,
+		client_state: clientState,
 		scope,
 		code_challenge: codeChallenge,
 		code_challenge_method: codeChallengeMethod,
-		expires_at: expiresAt,
-	};
-
-	await env.OAUTH_KV.put(`state:${state}`, JSON.stringify(stateData), {
-		expirationTtl: STATE_TTL_SECONDS,
-	});
-
-	// Build Cloudflare Access OAuth URL
-	const accessBaseUrl = getAccessBaseUrl(teamName);
-	const accessAuthUrl = `${accessBaseUrl}/${env.ACCESS_CLIENT_ID}/authorization`;
-	const accessParams = new URLSearchParams({
-		client_id: env.ACCESS_CLIENT_ID,
-		redirect_uri: `${url.origin}/mcp/callback`,
-		response_type: 'code',
-		scope: 'openid email profile',
-		state: combinedState,
-	});
-
-	return new Response(null, {
-		status: 302,
-		headers: { Location: `${accessAuthUrl}?${accessParams.toString()}` },
 	});
 }
 
+// The two ways in. Each has its own callback, registered in the Access app, and
+// its own state records, so an answer for one cannot finish the other. A version
+// from before levels reads `state:` and `direct-token-state:`, and would finish
+// the sign-in without the access screen, so these names are different.
+interface Flow {
+	statePrefix: string;
+	callbackPath: string;
+}
+const CLIENT_FLOW: Flow = { statePrefix: 'level_state:', callbackPath: '/mcp/callback' };
+const DIRECT_FLOW: Flow = { statePrefix: 'level_direct_state:', callbackPath: '/get-token/callback' };
+
+const DIRECT_REQUEST: AccessRequest = {
+	client_id: 'direct-token',
+	client_name: 'A command-line token',
+	redirect_uri: null,
+	client_state: null,
+	scope: DEFAULT_SCOPE,
+	code_challenge: null,
+	code_challenge_method: null,
+};
+
+/** Store the request with its sign-in proof, and go to Access. */
+async function startFlow(
+	request: Request,
+	env: Env,
+	origin: string,
+	flow: Flow,
+	accessRequest: AccessRequest,
+	options: { signOutFirst?: boolean } = {},
+): Promise<Response> {
+	// The Access team comes only from deployment config. A `team_name` query
+	// parameter (sent by older CLI versions) is ignored.
+	if (!resolveAccessTeamName(env.ACCESS_TEAM_NAME)) {
+		return new Response(ACCESS_TEAM_NAME_ERROR, { status: 500 });
+	}
+	const state = generateState();
+	const { proof, location, cookie } = await startAccessSignIn(request, env, {
+		callbackUrl: origin + flow.callbackPath,
+		state,
+	});
+	const record: OAuthStateData = { ...accessRequest, ...proof, expires_at: getExpiresAt(STATE_TTL_SECONDS) };
+	await env.OAUTH_KV.put(flow.statePrefix + state, JSON.stringify(record), { expirationTtl: STATE_TTL_SECONDS });
+
+	const response = options.signOutFirst
+		? leavePage(signOutThen(location), 'Signing out', 'Next, sign in with the account that you want to use.')
+		: new Response(null, { status: 302, headers: { Location: location } });
+	response.headers.set('Set-Cookie', cookie);
+	return response;
+}
+
 // Callback Endpoint
-export async function handleCallback(request: Request, env: Env, url: URL): Promise<Response> {
+export function handleCallback(request: Request, env: Env, url: URL): Promise<Response> {
+	return finishFlow(request, env, url, CLIENT_FLOW);
+}
+
+/** The callback of both flows: verify the person, then show the access screen. */
+async function finishFlow(request: Request, env: Env, url: URL, flow: Flow): Promise<Response> {
 	if (!env.OAUTH_KV) {
 		return new Response('KV namespace not available', { status: 500 });
 	}
-
 	if (!env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) {
 		return new Response('OAuth not configured', { status: 500 });
 	}
 
-	// Get parameters from Access callback
-	const code = url.searchParams.get('code');
-	const combinedState = url.searchParams.get('state');
 	const error = url.searchParams.get('error');
-	const errorDescription = url.searchParams.get('error_description');
-
 	if (error) {
-		return new Response(`OAuth error: ${error} - ${errorDescription}`, { status: 400 });
+		return messagePage('Sign-in not completed', `Cloudflare Access answered: ${error.slice(0, 100)}`, 400);
+	}
+	const code = url.searchParams.get('code');
+	const state = url.searchParams.get('state');
+	if (!code || !state) {
+		return messagePage('Sign-in not completed', 'Missing code or state parameter.', 400);
 	}
 
-	if (!code || !combinedState) {
-		return new Response('Missing code or state parameter', { status: 400 });
+	const stateKey = flow.statePrefix + state;
+	const stateJson = await env.OAUTH_KV.get(stateKey);
+	const record = stateJson ? (JSON.parse(stateJson) as OAuthStateData) : null;
+	if (!record || !record.nonce || isExpired(record.expires_at)) {
+		return messagePage('This page is no longer valid', 'The sign-in took too long or was already used. Start again from your app.', 400);
 	}
-
-	// Extract our state from combined state
-	const [ourState, ...clientStateParts] = combinedState.split(':');
-	const clientState = clientStateParts.join(':');
-
-	// Validate state and retrieve OAuth parameters from KV
-	const stateJson = await env.OAUTH_KV.get(`state:${ourState}`);
-	if (!stateJson) {
-		return new Response('Invalid or expired state', { status: 400 });
+	// Never answer the client here: whoever holds this address may not be the
+	// person who started the sign-in.
+	if (!(await canFinishSignIn(request, record))) {
+		return messagePage('Start again', 'This sign-in was started in another browser. Start again from your app.', 400);
 	}
-
-	const stateResult = JSON.parse(stateJson) as OAuthStateData;
-	if (isExpired(stateResult.expires_at)) {
-		await env.OAUTH_KV.delete(`state:${ourState}`);
-		return new Response('Invalid or expired state', { status: 400 });
+	// Read this first: without it the screen cannot be right, and the sign-in is not used up yet.
+	const config = await getPermissionsConfig(env.OAUTH_KV);
+	if (isReadFailure(config)) {
+		return messagePage('Try again', 'The server could not read the settings of your account. Nothing was allowed. Wait a moment, then reload this page.', 503, { keepOpener: true });
 	}
+	await env.OAUTH_KV.delete(stateKey);
 
-	// Delete used state
-	await env.OAUTH_KV.delete(`state:${ourState}`);
-
+	let identity: AccessIdTokenClaims;
 	try {
-		// Exchange code for tokens with Cloudflare Access. The team is always
-		// the configured one, never a value carried in state.
-		const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-		if (!teamName) {
-			throw new Error(ACCESS_TEAM_NAME_ERROR);
-		}
-		const accessBaseUrl = getAccessBaseUrl(teamName);
-		const tokenUrl = `${accessBaseUrl}/${env.ACCESS_CLIENT_ID}/token`;
-		const tokenResponse = await fetch(tokenUrl, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-			body: new URLSearchParams({
-				grant_type: 'authorization_code',
-				client_id: env.ACCESS_CLIENT_ID,
-				client_secret: env.ACCESS_CLIENT_SECRET,
-				code,
-				redirect_uri: `${url.origin}/mcp/callback`,
-			}),
-		});
-
-		if (!tokenResponse.ok) {
-			const errorText = await tokenResponse.text();
-			throw new Error(`Failed to exchange Access code: ${errorText}`);
-		}
-
-		const tokenData = (await tokenResponse.json()) as { id_token?: string; error?: string; error_description?: string };
-
-		if (tokenData.error) {
-			throw new Error(tokenData.error_description || tokenData.error);
-		}
-
-		const idToken = tokenData.id_token!;
-		const userInfo = await verifyAccessIdToken(idToken, {
-			teamName,
-			clientId: env.ACCESS_CLIENT_ID,
-		});
-
-		// Check if user is allowed
-		if (!isUserAllowed(userInfo.email, env.ALLOWED_USERS || '')) {
-			const redirectUrl = new URL(stateResult.redirect_uri);
-			redirectUrl.searchParams.set('error', 'access_denied');
-			redirectUrl.searchParams.set('error_description', `User ${userInfo.email} is not authorized`);
-			if (clientState) redirectUrl.searchParams.set('state', clientState);
-			return new Response(null, { status: 302, headers: { Location: redirectUrl.toString() } });
-		}
-
-		// Generate authorization code for the client
-		const authCode = generateCode();
-		const codeExpiresAt = getExpiresAt(CODE_TTL_SECONDS);
-
-		const codeData: OAuthCodeData = {
-			client_id: stateResult.client_id,
-			user_id: userInfo.sub,
-			user_login: userInfo.email,
-			user_email: userInfo.email,
-			scope: stateResult.scope,
-			redirect_uri: stateResult.redirect_uri,
-			code_challenge: stateResult.code_challenge,
-			code_challenge_method: stateResult.code_challenge_method,
-			expires_at: codeExpiresAt,
-			used: false,
-		};
-
-		await createAuthorizationCode(env, authCode, codeData);
-
-		// Check for explicit OOB (Out-of-Band) mode
-		const isExplicitOOB = stateResult.redirect_uri === 'urn:ietf:wg:oauth:2.0:oob' ||
-			stateResult.redirect_uri.startsWith('oob:');
-
-		if (isExplicitOOB) {
-			// Display the code on a page for manual copy-paste (SSH/headless flow)
-			return renderOOBPage(authCode, clientState, null);
-		}
-
-		// Build redirect URL and do a normal redirect
-		// For SSH/headless scenarios, users should use /get-token instead of the OAuth flow
-		const redirectUrl = new URL(stateResult.redirect_uri);
-		redirectUrl.searchParams.set('code', authCode);
-		if (clientState) redirectUrl.searchParams.set('state', clientState);
-
-		return new Response(null, { status: 302, headers: { Location: redirectUrl.toString() } });
+		identity = await finishAccessSignIn(env, { callbackUrl: url.origin + flow.callbackPath, code, proof: record });
 	} catch (err) {
-		const message = err instanceof Error ? err.message : 'Unknown error';
-		const redirectUrl = new URL(stateResult.redirect_uri);
-		redirectUrl.searchParams.set('error', 'server_error');
-		redirectUrl.searchParams.set('error_description', message);
-		if (clientState) redirectUrl.searchParams.set('state', clientState);
-		return new Response(null, { status: 302, headers: { Location: redirectUrl.toString() } });
+		return answerClient(record, { error: 'server_error', error_description: err instanceof Error ? err.message : 'Unknown error' });
 	}
+	if (!isUserAllowed(identity.email, env.ALLOWED_USERS || '')) {
+		return answerClient(record, NOT_ALLOWED);
+	}
+
+	const token = generateState();
+	const userConfig = getUserConfig(config, identity.email);
+	const levels = levelAvailability(userConfig);
+	const consent: ConsentRecord = {
+		kind: 'consent',
+		client_id: record.client_id,
+		client_name: record.client_name,
+		redirect_uri: record.redirect_uri,
+		client_state: record.client_state,
+		scope: record.scope,
+		code_challenge: record.code_challenge,
+		code_challenge_method: record.code_challenge_method,
+		user_id: identity.sub,
+		user_login: identity.email,
+		browser: record.browser,
+		read_offered: levels.read !== 'none',
+		expires_at: getExpiresAt(CONSENT_TTL_SECONDS),
+	};
+	await createConsent(env, token, consent);
+	return consentPage({
+		clientId: consent.client_id,
+		clientName: cleanClientName(consent.client_name),
+		destination: describeDestination(consent.redirect_uri),
+		userLogin: consent.user_login,
+		token,
+		levels,
+		texts: describeLevels(env, userConfig),
+	});
+}
+
+const NOT_ALLOWED = { error: 'access_denied', error_description: 'This user is not allowed to use this server' };
+
+function isOutOfBand(redirectUri: string): boolean {
+	return redirectUri === 'urn:ietf:wg:oauth:2.0:oob' || redirectUri.startsWith('oob:');
+}
+
+function describeDestination(redirectUri: string | null): string {
+	if (redirectUri === null) return 'This page. The token is shown here for you to copy.';
+	if (isOutOfBand(redirectUri)) return 'This page. A code is shown here for you to copy.';
+	const url = new URL(redirectUri);
+	return isLoopbackHost(url.hostname) ? `${url.host} (an app on this computer)` : url.host;
+}
+
+/** The client's redirect address with an OAuth answer in it. Null when there is none. */
+function clientAnswerUrl(
+	target: Pick<AccessRequest, 'redirect_uri' | 'client_state'>,
+	answer: Record<string, string>,
+): string | null {
+	if (target.redirect_uri === null || isOutOfBand(target.redirect_uri)) return null;
+	const url = new URL(target.redirect_uri);
+	for (const [name, value] of Object.entries(answer)) url.searchParams.set(name, value);
+	if (target.client_state) url.searchParams.set('state', target.client_state);
+	return url.toString();
+}
+
+/** End a sign-in without an access screen. */
+function answerClient(
+	target: Pick<AccessRequest, 'redirect_uri' | 'client_state'>,
+	answer: { error: string; error_description: string },
+): Response {
+	const location = clientAnswerUrl(target, answer);
+	return location
+		? new Response(null, { status: 302, headers: { Location: location } })
+		: renderDirectTokenError(answer.error_description);
+}
+
+interface Choice {
+	decision: 'allow' | 'cancel' | 'switch';
+	/** What was ticked. Read has no box to post. */
+	picked: AccessLevel[];
+}
+
+/** Read the form strictly. A field, value or repeat that the screen never sends is a refusal. */
+function readChoice(form: URLSearchParams, clientId: string): Choice | null {
+	const picked = new Set<string>();
+	for (const [name, value] of form.entries()) {
+		if (name === 'level') {
+			if ((value !== 'write' && value !== 'send') || picked.has(value)) return null;
+			picked.add(value);
+		} else if (!['request', 'client', 'decision'].includes(name) || form.getAll(name).length !== 1) {
+			return null;
+		}
+	}
+	if (form.get('client') !== clientId) return null;
+	const decision = form.get('decision');
+	if (decision !== 'allow' && decision !== 'cancel' && decision !== 'switch') return null;
+	return { decision, picked: ACCESS_LEVELS.filter((level) => picked.has(level)) };
+}
+
+/** POST /mcp/consent: the answer to the access screen. */
+export async function handleConsent(request: Request, env: Env, url: URL): Promise<Response> {
+	const refuse = (status: number, text: string) => messagePage('Nothing was allowed', text, status);
+	if (!isFromThisSite(request, url)) {
+		return refuse(403, 'The answer did not come from the access page.');
+	}
+	if (!request.headers.get('Content-Type')?.toLowerCase().startsWith('application/x-www-form-urlencoded')) {
+		return refuse(415, 'The answer has the wrong format.');
+	}
+	const body = await readLimitedText(request, MAX_FORM_BYTES);
+	if (body === null) return refuse(413, 'The answer is too large.');
+	const form = new URLSearchParams(body);
+	const token = form.get('request') ?? '';
+	const waiting = await inspectConsent(env, token);
+	if (!waiting) {
+		return refuse(400, 'This page was already used or has expired. Start again from your app.');
+	}
+	if (!(await isSameBrowser(request, waiting.browser))) {
+		return refuse(403, 'This page belongs to another browser. Start again from your app.');
+	}
+	const choice = readChoice(form, waiting.client_id);
+	// The account may have changed while the page was open.
+	const config = await getPermissionsConfig(env.OAUTH_KV);
+	if (choice?.decision === 'allow' && isReadFailure(config)) return tryAgainPage([...form.entries()]);
+	// From here on the page is used up, whatever the answer is.
+	const consent = await consumeConsent(env, token);
+	if (!consent) {
+		return refuse(400, 'This page was already used or has expired. Start again from your app.');
+	}
+	if (!choice) {
+		return refuse(400, 'The answer does not match the access page. Start again from your app.');
+	}
+
+	const isDirect = consent.redirect_uri === null;
+	if (choice.decision === 'switch') {
+		const { client_id, client_name, redirect_uri, client_state, scope, code_challenge, code_challenge_method } = consent;
+		return startFlow(
+			request, env, url.origin, isDirect ? DIRECT_FLOW : CLIENT_FLOW,
+			{ client_id, client_name, redirect_uri, client_state, scope, code_challenge, code_challenge_method },
+			{ signOutFirst: true },
+		);
+	}
+	const goBack = (answer: Record<string, string>, title: string): Response | null => {
+		const target = clientAnswerUrl(consent, answer);
+		return target === null
+			? null
+			: leavePage(target, title, 'Going back to your app. If nothing happens, open the app again.');
+	};
+	if (choice.decision === 'cancel') {
+		return goBack({ error: 'access_denied', error_description: 'The user did not allow access' }, 'Not connected')
+			?? messagePage('Nothing was allowed', 'No access was given. You can close this page.');
+	}
+
+	if (!isUserAllowed(consent.user_login, env.ALLOWED_USERS || '')) {
+		return goBack(NOT_ALLOWED, 'Not connected') ?? refuse(403, NOT_ALLOWED.error_description);
+	}
+	const available = levelAvailability(getUserConfig(config, consent.user_login));
+	if (choice.picked.some((level) => available[level] === 'none')) {
+		return refuse(400, 'The answer asks for access that this account does not have. Start again from your app.');
+	}
+	// Read is always on, but only when the screen offered it and the account still has it.
+	const levels = ACCESS_LEVELS.filter((level) =>
+		choice.picked.includes(level) || (level === 'read' && consent.read_offered && available.read !== 'none'));
+	if (levels.length === 0) {
+		return refuse(400, 'No access was picked that this account has. Start again from your app.');
+	}
+
+	if (consent.redirect_uri === null) {
+		// Direct clients receive only the bearer, but it still needs the shared
+		// refresh record as its revocable session, just like OAuth-issued tokens.
+		const pair = await issueTokenPair(env.OAUTH_KV, { ...consent, levels });
+		const expiry = new Date(getExpiresAt(pair.expires_in)).toLocaleDateString('en-US', {
+			month: 'long', day: 'numeric', year: 'numeric',
+		});
+		return renderDirectTokenSuccess(pair.access_token, consent.user_login, expiry, url.origin, levels);
+	}
+
+	const authCode = generateCode();
+	await createAuthorizationCode(env, authCode, {
+		client_id: consent.client_id,
+		client_name: consent.client_name,
+		user_id: consent.user_id,
+		user_login: consent.user_login,
+		user_email: consent.user_login,
+		scope: consent.scope,
+		levels,
+		redirect_uri: consent.redirect_uri,
+		code_challenge: consent.code_challenge,
+		code_challenge_method: consent.code_challenge_method,
+		expires_at: getExpiresAt(CODE_TTL_SECONDS),
+		used: false,
+	});
+	// Without a redirect address, show the code for manual copy-paste (SSH/headless flow).
+	return goBack({ code: authCode }, 'Connected') ?? renderOOBPage(authCode, consent.client_state);
 }
 
 // Token Endpoint
@@ -389,10 +556,12 @@ export async function handleToken(request: Request, env: Env, defer?: DeferWork)
 
 	// Parse request body (support both JSON and form-urlencoded)
 	const contentType = request.headers.get('Content-Type') || '';
+	const text = await readLimitedText(request, MAX_FORM_BYTES);
+	if (text === null) return jsonError('invalid_request', 'Request body is too large', 413);
 	if (contentType.includes('application/json')) {
-		body = await request.json();
+		body = JSON.parse(text);
 	} else if (contentType.includes('application/x-www-form-urlencoded')) {
-		const formData = await request.formData();
+		const formData = new URLSearchParams(text);
 		body = {
 			grant_type: formData.get('grant_type') as string,
 			code: formData.get('code') as string,
@@ -429,7 +598,8 @@ export async function handleToken(request: Request, env: Env, defer?: DeferWork)
 	if (!authCode) {
 		return jsonError('invalid_grant', 'Invalid or expired authorization code', 400);
 	}
-	if (isExpired(authCode.expires_at) || authCode.used) {
+	// Every code comes from the access screen, so one without levels is not ours.
+	if (isExpired(authCode.expires_at) || authCode.used || !Array.isArray(authCode.levels)) {
 		return jsonError('invalid_grant', 'Invalid or expired authorization code', 400);
 	}
 
@@ -476,9 +646,11 @@ export async function handleToken(request: Request, env: Env, defer?: DeferWork)
 	// Issue paired access + refresh tokens
 	const pair = await issueTokenPair(env.OAUTH_KV, {
 		client_id: consumedCode.client_id,
+		client_name: consumedCode.client_name,
 		user_id: consumedCode.user_id,
 		user_login: consumedCode.user_login,
 		scope: consumedCode.scope,
+		levels: consumedCode.levels,
 	});
 
 	// The client is demonstrably in use — keep its registration from lapsing.
@@ -493,6 +665,7 @@ export async function handleToken(request: Request, env: Env, defer?: DeferWork)
 			token_type: 'Bearer',
 			expires_in: pair.expires_in,
 			scope: consumedCode.scope,
+			access_levels: consumedCode.levels,
 			user_login: consumedCode.user_login,
 		}),
 		{
@@ -553,10 +726,12 @@ async function handleRefreshTokenGrant(
 		user_id: refreshData.user_id,
 		user_login: refreshData.user_login,
 		scope: refreshData.scope,
+		// Copied, never chosen: a refresh cannot add a level.
+		...(refreshData.levels !== undefined && { levels: refreshData.levels }),
 		expires_at: tokenExpiresAt,
 		refresh_token_hash: refreshTokenHash,
 	};
-	await env.OAUTH_KV.put(`token:${accessTokenHash}`, JSON.stringify(accessData), {
+	await env.OAUTH_KV.put(grantKeys(refreshData.levels !== undefined).access + accessTokenHash, JSON.stringify(accessData), {
 		expirationTtl: TOKEN_TTL_SECONDS,
 	});
 
@@ -588,6 +763,7 @@ async function handleRefreshTokenGrant(
 			token_type: 'Bearer',
 			expires_in: TOKEN_TTL_SECONDS,
 			scope: refreshData.scope,
+			...(refreshData.levels !== undefined && { access_levels: refreshData.levels }),
 			user_login: refreshData.user_login,
 		}),
 		{
@@ -620,6 +796,10 @@ export async function handleRegister(request: Request, env: Env): Promise<Respon
 
 	if (!body.client_name) {
 		return jsonError('invalid_request', 'Missing client_name', 400);
+	}
+	const name: unknown = body.client_name;
+	if ((typeof name === 'string' ? name : JSON.stringify(name)).length > MAX_CLIENT_NAME_LENGTH) {
+		return jsonError('invalid_client_metadata', `client_name is too long (at most ${MAX_CLIENT_NAME_LENGTH} characters)`, 400);
 	}
 
 	if (!body.redirect_uris || !Array.isArray(body.redirect_uris) || body.redirect_uris.length === 0) {
@@ -709,52 +889,8 @@ function jsonError(error: string, description: string, status: number): Response
 	});
 }
 
-// Security headers for every HTML page this worker serves. These pages can
-// carry a bearer token or authorization code, so:
-//  - Referrer-Policy stops the URL leaking to any third party via Referer
-//  - CSP denies by default; there is no connect/form/frame surface at all, so
-//    even a hypothetical injection has no network path to exfiltrate the token
-//  - scripts run only under a per-response nonce (no 'unsafe-inline')
-function htmlSecurityHeaders(nonce?: string): Record<string, string> {
-	const scriptSrc = nonce ? `'nonce-${nonce}'` : "'none'";
-	return {
-		'Content-Type': 'text/html; charset=utf-8',
-		'Cache-Control': 'no-store',
-		'Referrer-Policy': 'no-referrer',
-		'X-Content-Type-Options': 'nosniff',
-		'X-Frame-Options': 'DENY',
-		'Content-Security-Policy': [
-			"default-src 'none'",
-			"style-src 'unsafe-inline'",
-			`script-src ${scriptSrc}`,
-			"img-src 'self'",
-			"base-uri 'none'",
-			"form-action 'none'",
-			"frame-ancestors 'none'",
-		].join('; '),
-	};
-}
-
-// Per-response CSP nonce.
-function generateNonce(): string {
-	const bytes = new Uint8Array(16);
-	crypto.getRandomValues(bytes);
-	return btoa(String.fromCharCode(...bytes)).replace(/=+$/, '');
-}
-
-// Escape HTML special characters to prevent XSS
-function escapeHtml(str: string | null | undefined): string {
-	if (!str) return '';
-	return str
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
-}
-
 // Render OOB page for explicit headless/SSH OAuth flow (no redirect attempt)
-function renderOOBPage(authCode: string, clientState: string | null, _unused: null): Response {
+function renderOOBPage(authCode: string, clientState: string | null): Response {
 	const nonce = generateNonce();
 	const html = `<!DOCTYPE html>
 <html lang="en">
@@ -903,7 +1039,7 @@ function renderOOBPage(authCode: string, clientState: string | null, _unused: nu
 
 	return new Response(html, {
 		status: 200,
-		headers: htmlSecurityHeaders(nonce),
+		headers: htmlSecurityHeaders({ scriptNonce: nonce }),
 	});
 }
 
@@ -919,125 +1055,16 @@ export async function handleGetToken(request: Request, env: Env, url: URL): Prom
 		return new Response('OAuth not configured', { status: 500 });
 	}
 
-	// The Access team comes only from deployment config. A `team_name` query
-	// parameter (sent by older CLI versions) is ignored.
-	const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-	if (!teamName) {
-		return new Response(ACCESS_TEAM_NAME_ERROR, { status: 500 });
-	}
-
-	// Generate state for CSRF protection
-	const state = generateState();
-	await env.OAUTH_KV.put(`direct-token-state:${state}`, JSON.stringify({}), {
-		expirationTtl: STATE_TTL_SECONDS,
-	});
-
-	// Redirect to Cloudflare Access
-	const accessBaseUrl = getAccessBaseUrl(teamName);
-	const accessAuthUrl = `${accessBaseUrl}/${env.ACCESS_CLIENT_ID}/authorization`;
-	const accessParams = new URLSearchParams({
-		client_id: env.ACCESS_CLIENT_ID,
-		redirect_uri: `${url.origin}/get-token/callback`,
-		response_type: 'code',
-		scope: 'openid email profile',
-		state,
-	});
-
-	return new Response(null, {
-		status: 302,
-		headers: { Location: `${accessAuthUrl}?${accessParams.toString()}` },
-	});
+	return startFlow(request, env, url.origin, DIRECT_FLOW, DIRECT_REQUEST);
 }
 
-// Callback for direct token flow - generates token and displays it
-export async function handleGetTokenCallback(request: Request, env: Env, url: URL): Promise<Response> {
-	if (!env.OAUTH_KV || !env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) {
-		return new Response('OAuth not configured', { status: 500 });
-	}
-
-	const code = url.searchParams.get('code');
-	const state = url.searchParams.get('state');
-	const error = url.searchParams.get('error');
-
-	if (error) {
-		return new Response(`OAuth error: ${error}`, { status: 400 });
-	}
-
-	if (!code || !state) {
-		return new Response('Missing code or state', { status: 400 });
-	}
-
-	// Validate state (CSRF). Any team_name stored by an older version is ignored.
-	const stateDataJson = await env.OAUTH_KV.get(`direct-token-state:${state}`);
-	if (!stateDataJson) {
-		return new Response('Invalid or expired state', { status: 400 });
-	}
-	await env.OAUTH_KV.delete(`direct-token-state:${state}`);
-
-	try {
-		// Exchange code for tokens with Cloudflare Access
-		const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-		if (!teamName) {
-			throw new Error(ACCESS_TEAM_NAME_ERROR);
-		}
-		const accessBaseUrl = getAccessBaseUrl(teamName);
-		const tokenUrl = `${accessBaseUrl}/${env.ACCESS_CLIENT_ID}/token`;
-		const tokenResponse = await fetch(tokenUrl, {
-			method: 'POST',
-			headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-			body: new URLSearchParams({
-				grant_type: 'authorization_code',
-				client_id: env.ACCESS_CLIENT_ID,
-				client_secret: env.ACCESS_CLIENT_SECRET,
-				code,
-				redirect_uri: `${url.origin}/get-token/callback`,
-			}),
-		});
-
-		if (!tokenResponse.ok) {
-			const errorText = await tokenResponse.text();
-			throw new Error(`Failed to exchange code: ${errorText}`);
-		}
-
-		const tokenData = (await tokenResponse.json()) as { id_token?: string; error?: string };
-		if (tokenData.error || !tokenData.id_token) {
-			throw new Error(tokenData.error || 'No ID token received');
-		}
-
-		const userInfo = await verifyAccessIdToken(tokenData.id_token, {
-			teamName,
-			clientId: env.ACCESS_CLIENT_ID,
-		});
-		const userEmail = userInfo.email;
-
-		// Check if user is allowed
-		if (!isUserAllowed(userEmail, env.ALLOWED_USERS || '')) {
-			return renderDirectTokenError(`User ${userEmail} is not authorized`);
-		}
-
-		// Direct clients receive only the bearer, but it still needs the shared
-		// refresh record as its revocable session, just like OAuth-issued tokens.
-		const pair = await issueTokenPair(env.OAUTH_KV, {
-			client_id: 'direct-token',
-			user_id: userInfo.sub,
-			user_login: userEmail,
-			scope: DEFAULT_SCOPE,
-		});
-
-		// Calculate expiry for display
-		const expiryDate = new Date(getExpiresAt(pair.expires_in));
-		const expiryString = expiryDate.toLocaleDateString('en-US', {
-			month: 'long', day: 'numeric', year: 'numeric'
-		});
-
-		return renderDirectTokenSuccess(pair.access_token, userEmail, expiryString, url.origin);
-	} catch (err) {
-		const message = err instanceof Error ? err.message : 'Unknown error';
-		return renderDirectTokenError(message);
-	}
+// Callback for direct token flow. The token is made and shown only after the
+// person answers the access screen.
+export function handleGetTokenCallback(request: Request, env: Env, url: URL): Promise<Response> {
+	return finishFlow(request, env, url, DIRECT_FLOW);
 }
 
-function renderDirectTokenSuccess(token: string, email: string, expiry: string, origin: string): Response {
+function renderDirectTokenSuccess(token: string, email: string, expiry: string, origin: string, levels: AccessLevel[]): Response {
 	const nonce = generateNonce();
 	const html = `<!DOCTYPE html>
 <html lang="en">
@@ -1097,18 +1124,16 @@ function renderDirectTokenSuccess(token: string, email: string, expiry: string, 
 			font-size: 12px;
 			color: #10b981;
 			word-break: break-all;
-			position: relative;
 		}
 		.copy-btn {
-			position: absolute;
-			top: 8px;
-			right: 8px;
+			margin-top: 8px;
+			min-height: 44px;
 			background: #4f46e5;
 			color: white;
 			border: none;
 			border-radius: 6px;
-			padding: 6px 12px;
-			font-size: 11px;
+			padding: 8px 20px;
+			font-size: 14px;
 			font-weight: 600;
 			cursor: pointer;
 		}
@@ -1150,8 +1175,8 @@ function renderDirectTokenSuccess(token: string, email: string, expiry: string, 
 			<div class="section-title">Your Access Token</div>
 			<div class="token-box">
 				<code id="token">${token}</code>
-				<button class="copy-btn" id="copyBtn">Copy</button>
 			</div>
+			<button class="copy-btn" id="copyBtn">Copy</button>
 		</div>
 
 		<div class="section">
@@ -1163,7 +1188,7 @@ function renderDirectTokenSuccess(token: string, email: string, expiry: string, 
 
 		<div class="warning">
 			<div class="warning-title">⚠️ Keep this token secret</div>
-			This token grants full access to your Fastmail account via MCP. Don't share it.
+			Anyone who has it can use your Fastmail account with this access: ${levels.map((level) => level[0].toUpperCase() + level.slice(1)).join(', ')}.
 		</div>
 
 		<p class="expiry">Token expires: ${expiry}</p>
@@ -1184,7 +1209,7 @@ function renderDirectTokenSuccess(token: string, email: string, expiry: string, 
 
 	return new Response(html, {
 		status: 200,
-		headers: htmlSecurityHeaders(nonce),
+		headers: htmlSecurityHeaders({ scriptNonce: nonce }),
 	});
 }
 

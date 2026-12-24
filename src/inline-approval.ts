@@ -4,8 +4,16 @@ import type { SendApprovalSnapshot } from "./send-approval";
 /** Most To+CC recipients a reply may have and still be approved inline. */
 export const INLINE_RECIPIENT_LIMIT = 10;
 
+/**
+ * Off unless the operator sets `trust-client`. The review card and the model
+ * use the same client and the same token, and every value the card could prove
+ * itself with passes through that client. So the server cannot tell a person's
+ * click from a model's call: it can only trust the client to keep
+ * `ui_approve_send` away from the model. `on`, the default before access
+ * levels, is not accepted as that decision.
+ */
 export function inlineReplyApprovalEnabled(env: Env): boolean {
-  return env.INLINE_REPLY_APPROVAL !== "off";
+  return env.INLINE_REPLY_APPROVAL === "trust-client";
 }
 
 /**

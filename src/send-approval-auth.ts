@@ -2,24 +2,18 @@ import { FastmailAuth } from "./fastmail-auth";
 import { JmapClient } from "./jmap-client";
 import {
   decideSendApproval,
-  digestSendSnapshot,
   getSendApproval,
   type SendApprovalRecord,
   type SendApprovalSnapshot,
 } from "./send-approval";
-import {
-  generateState,
-  getAccessBaseUrl,
-  resolveAccessTeamName,
-  isUserAllowed,
-  verifyAccessIdToken,
-} from "./oauth-utils";
-import { executeApprovedSend } from "./send-execution";
+import { generateState, isUserAllowed, resolveAccessTeamName } from "./oauth-utils";
+import { canFinishSignIn, finishAccessSignIn, isFromThisSite, isSameBrowser, startAccessSignIn, type SignInProof } from "./access-signin";
+import { authorizeApproval, executeApprovedSend, readApprovedDraft } from "./send-execution";
 import { buildEmailPreviewDocument } from "./email-preview";
 
 const AUTH_STATE_TTL_SECONDS = 10 * 60;
 
-interface ApprovalAuthState {
+interface ApprovalAuthState extends SignInProof {
   approvalId: string;
   userLogin: string;
 }
@@ -59,7 +53,7 @@ function page(title: string, body: string, status = 200): Response {
     .sender-address { font-weight: 720; overflow-wrap: anywhere; }
     .recipient-line { margin-top: 3px; color: #687482; font-size: .82rem; overflow-wrap: anywhere; }
     .recipient-label { font-weight: 750; color: #4b5764; }
-    .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .82rem; margin-top: 8px; }
     .chip { display: inline-flex; align-items: center; padding: 5px 9px; border: 1px solid #dce3ea; border-radius: 999px; background: #f7f9fb; color: #44505d; font-size: .78rem; overflow-wrap: anywhere; }
     .chip.bcc { border-color: #f0c9a7; background: #fff7ef; color: #8b4c16; }
     .preview-frame-wrap { overflow: hidden; border: 1px solid #dfe5eb; border-radius: 13px; background: white; box-shadow: inset 0 1px 2px rgba(20,40,60,.03); }
@@ -150,6 +144,17 @@ function declineOutcome(
   return page("Approval changed", `<h1>Email status changed</h1><p class="status">${escapeHtml(result.error)}</p>`, 409);
 }
 
+const DRAFT_CHANGED = '<h1>Draft changed</h1><p class="status">Nothing was sent from this page. The draft was changed, sent or deleted in Fastmail after this approval was created, or it is too large to review safely. Check it in Fastmail, then start the send again.</p>';
+
+/** Nothing was sent and the approval is still open: the review link starts again. */
+function tryAgainPage(approvalId: string, message: string): Response {
+  return page(
+    "Send not completed",
+    `<h1>Email not sent</h1><p class="status">${escapeHtml(message)}</p><p>Nothing was sent, so it is safe to try again. <a href="/approve/send/${encodeURIComponent(approvalId)}">Review and try again</a>.</p>`,
+    502,
+  );
+}
+
 function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "Unknown size";
   if (bytes < 1024) return `${bytes} B`;
@@ -157,8 +162,10 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function addressChips(addresses: string[], kind: "to" | "cc" | "bcc"): string {
-  return addresses.map((address) => `<span class="chip ${kind}">${escapeHtml(address)}</span>`).join("");
+function addressChips(label: string, addresses: string[], kind: "cc" | "bcc"): string {
+  if (addresses.length === 0) return "";
+  const chips = addresses.map((address) => `<span class="chip ${kind}">${escapeHtml(address)}</span>`).join("");
+  return `<div class="chips"><span class="recipient-label">${label}:</span> ${chips}</div>`;
 }
 
 export function renderSendApprovalReview(
@@ -168,17 +175,16 @@ export function renderSendApprovalReview(
 ): Response {
   const previewDocument = buildEmailPreviewDocument(snapshot.htmlBody, snapshot.textBody);
   const attachments = snapshot.attachments.map((item) => {
+    const name = item.name || "No file name";
     const extension = item.name.includes(".") ? item.name.split(".").pop()!.slice(0, 4).toUpperCase() : "FILE";
     return `<div class="attachment">
       <div class="file-icon">${escapeHtml(extension)}</div>
-      <div><div class="file-name" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</div><div class="file-meta">${escapeHtml(item.type)} · ${formatFileSize(item.size)}</div></div>
+      <div><div class="file-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div><div class="file-meta">${escapeHtml(item.type)} · ${formatFileSize(item.size)}</div></div>
     </div>`;
   }).join("");
-  const expires = new Date(record.expiresAt).toLocaleString("en-US", {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: "UTC",
-  });
+  // Time left, not a time of day: this page has no script, so it cannot know the reader's time zone.
+  const minutes = Math.floor((new Date(record.expiresAt).getTime() - Date.now()) / 60_000);
+  const timeLeft = minutes < 1 ? "less than a minute" : minutes === 1 ? "1 minute" : `${minutes} minutes`;
   const initial = (snapshot.from.trim()[0] || "F").toUpperCase();
 
   return page("Approve email", `
@@ -187,7 +193,7 @@ export function renderSendApprovalReview(
         <h1>Ready to send?</h1>
         <p class="helper">Check the recipients and message below.</p>
         <div class="decision-bar">
-          <div class="expires">Approval expires ${escapeHtml(expires)} UTC</div>
+          <div class="expires">Approval expires ${timeLeft} after you opened this page</div>
           <form class="actions" method="post" action="/approve/send/${encodeURIComponent(record.id)}">
             <input type="hidden" name="token" value="${escapeHtml(formToken)}">
             <button class="decline" type="submit" name="decision" value="decline">Keep as draft</button>
@@ -202,7 +208,7 @@ export function renderSendApprovalReview(
           <div>
             <div class="sender-address">${escapeHtml(snapshot.from)}</div>
             <div class="recipient-line"><span class="recipient-label">To:</span> ${escapeHtml(snapshot.to.join(", ") || "No recipients")}</div>
-            ${(snapshot.cc.length || snapshot.bcc.length) ? `<div class="chips">${addressChips(snapshot.cc, "cc")}${addressChips(snapshot.bcc, "bcc")}</div>` : ""}
+            ${addressChips("Cc", snapshot.cc, "cc")}${addressChips("Bcc", snapshot.bcc, "bcc")}
           </div>
         </div>
         <div class="preview-frame-wrap">
@@ -217,70 +223,51 @@ export function renderSendApprovalReview(
   `);
 }
 
-export async function handleSendApprovalStart(env: Env, url: URL): Promise<Response> {
+export async function handleSendApprovalStart(env: Env, request: Request, url: URL): Promise<Response> {
   const pathParts = url.pathname.split("/").filter(Boolean);
   const approvalId = pathParts[pathParts.length - 1] || "";
   const record = await getSendApproval(env, approvalId);
   if (!record) return page("Approval not found", "<h1>Approval not found</h1><p>The link is invalid or no longer available.</p>", 404);
 
-  const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-  if (!env.ACCESS_CLIENT_ID || !teamName) {
+  if (!env.ACCESS_CLIENT_ID || !resolveAccessTeamName(env.ACCESS_TEAM_NAME)) {
     return page("Approval unavailable", "<h1>Approval unavailable</h1><p>Cloudflare Access is not configured.</p>", 500);
   }
 
   const state = generateState();
+  const { proof, location, cookie } = await startAccessSignIn(request, env, {
+    callbackUrl: `${url.origin}/mcp/callback`,
+    state,
+  });
   const stateData: ApprovalAuthState = {
     approvalId,
     userLogin: record.userLogin,
+    ...proof,
   };
   await env.OAUTH_KV.put(`send-approval-auth:${state}`, JSON.stringify(stateData), {
     expirationTtl: AUTH_STATE_TTL_SECONDS,
   });
 
-  const accessBaseUrl = getAccessBaseUrl(teamName);
-  const accessAuthUrl = `${accessBaseUrl}/${env.ACCESS_CLIENT_ID}/authorization`;
-  const params = new URLSearchParams({
-    client_id: env.ACCESS_CLIENT_ID,
-    redirect_uri: `${url.origin}/mcp/callback`,
-    response_type: "code",
-    scope: "openid email profile",
-    state,
-  });
-  return new Response(null, { status: 302, headers: { Location: `${accessAuthUrl}?${params}` } });
+  return new Response(null, { status: 302, headers: { Location: location, "Set-Cookie": cookie } });
 }
 
-export async function handleSendApprovalCallback(env: Env, url: URL): Promise<Response> {
+export async function handleSendApprovalCallback(env: Env, request: Request, url: URL): Promise<Response> {
   const code = url.searchParams.get("code");
   const state = url.searchParams.get("state");
   if (!code || !state) return page("Approval failed", "<h1>Approval failed</h1><p>Missing authorization response.</p>", 400);
 
   const stateJson = await env.OAUTH_KV.get(`send-approval-auth:${state}`);
   if (!stateJson) return page("Approval failed", "<h1>Approval failed</h1><p>The authorization request expired.</p>", 400);
-  await env.OAUTH_KV.delete(`send-approval-auth:${state}`);
   const stateData = JSON.parse(stateJson) as ApprovalAuthState;
+  if (!(await canFinishSignIn(request, stateData))) {
+    return page("Approval failed", "<h1>Approval failed</h1><p>This review was started in another browser. Open the review link again.</p>", 400);
+  }
+  await env.OAUTH_KV.delete(`send-approval-auth:${state}`);
 
+  // Set once the person is known and the approval is open.
+  let reviewing = false;
   try {
-    // Resolve the team from configuration now; never from state.
-    const teamName = resolveAccessTeamName(env.ACCESS_TEAM_NAME);
-    if (!env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET || !teamName) throw new Error("Cloudflare Access is not configured");
-    const tokenResponse = await fetch(`${getAccessBaseUrl(teamName)}/${env.ACCESS_CLIENT_ID}/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        grant_type: "authorization_code",
-        client_id: env.ACCESS_CLIENT_ID,
-        client_secret: env.ACCESS_CLIENT_SECRET,
-        code,
-        redirect_uri: `${url.origin}/mcp/callback`,
-      }),
-    });
-    if (!tokenResponse.ok) throw new Error("Cloudflare Access token exchange failed");
-    const tokenData = await tokenResponse.json<{ id_token?: string }>();
-    if (!tokenData.id_token) throw new Error("Cloudflare Access did not return an identity token");
-    const identity = await verifyAccessIdToken(tokenData.id_token, {
-      teamName,
-      clientId: env.ACCESS_CLIENT_ID,
-    });
+    if (!env.ACCESS_CLIENT_ID || !env.ACCESS_CLIENT_SECRET) throw new Error("Cloudflare Access is not configured");
+    const identity = await finishAccessSignIn(env, { callbackUrl: `${url.origin}/mcp/callback`, code, proof: stateData });
     if (!isUserAllowed(identity.email, env.ALLOWED_USERS || "")) throw new Error("User is not allowed");
     if (identity.email.toLowerCase() !== stateData.userLogin.toLowerCase()) throw new Error("Approval user does not match the sender");
 
@@ -288,40 +275,56 @@ export async function handleSendApprovalCallback(env: Env, url: URL): Promise<Re
     if (!record) throw new Error("Approval no longer exists");
     const terminal = terminalPage(record);
     if (terminal) return terminal;
+    reviewing = true;
 
-    const reviewClient = new JmapClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN }));
-    const snapshot = await reviewClient.getDraftApprovalSnapshot(record.draftId);
-    const currentDigest = await digestSendSnapshot(snapshot);
-    if (snapshot.truncated || currentDigest !== record.payloadDigest) {
+    // Do not show the email when its connection may no longer send it.
+    const allowed = await authorizeApproval(env, record);
+    if (!allowed.allowed) {
       const declined = await decideSendApproval(env, record.id, identity.email, "decline");
       return declineOutcome(
         declined,
-        "Draft changed",
-        '<h1>Email not sent</h1><p class="status">The draft changed or is too large to review safely. Start the send again after reviewing it in Fastmail.</p>',
-        409,
+        "Permission denied",
+        `<h1>Email not sent</h1><p class="status">${escapeHtml(allowed.error)}</p><p>The prepared draft remains in Fastmail.</p>`,
+        403,
       );
+    }
+
+    const reviewClient = new JmapClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN }));
+    const snapshot = await readApprovedDraft(reviewClient, record);
+    if (!snapshot) {
+      const declined = await decideSendApproval(env, record.id, identity.email, "decline");
+      return declineOutcome(declined, "Draft changed", DRAFT_CHANGED, 409);
     }
 
     const formToken = generateState();
     await env.OAUTH_KV.put(`send-approval-form:${formToken}`, JSON.stringify({
       approvalId: record.id,
       userLogin: identity.email,
+      browser: stateData.browser,
     }), { expirationTtl: AUTH_STATE_TTL_SECONDS });
     return renderSendApprovalReview(record, formToken, snapshot);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    if (reviewing) return tryAgainPage(stateData.approvalId, message);
     return page("Approval failed", `<h1>Approval failed</h1><p>${escapeHtml(message)}</p>`, 403);
   }
 }
 
 export async function handleSendApprovalDecision(env: Env, request: Request, approvalId: string): Promise<Response> {
+  // Only the review page of this server, in the browser that signed in, may answer.
+  if (!isFromThisSite(request, new URL(request.url))) {
+    return page("Approval failed", "<h1>Approval failed</h1><p>The answer did not come from the review page.</p>", 403);
+  }
   const form = await request.formData();
   const token = String(form.get("token") || "");
   const decision = form.get("decision") === "approve" ? "approve" : "decline";
   const tokenJson = token ? await env.OAUTH_KV.get(`send-approval-form:${token}`) : null;
   if (!tokenJson) return page("Approval failed", "<h1>Approval failed</h1><p>The form expired or was already used.</p>", 403);
+  const tokenData = JSON.parse(tokenJson) as { approvalId: string; userLogin: string; browser?: string };
+  if (!(await isSameBrowser(request, tokenData.browser))) {
+    return page("Approval failed", "<h1>Approval failed</h1><p>This review belongs to another browser. Open the review link again.</p>", 403);
+  }
   await env.OAUTH_KV.delete(`send-approval-form:${token}`);
-  const tokenData = JSON.parse(tokenJson) as { approvalId: string; userLogin: string };
   if (tokenData.approvalId !== approvalId) return page("Approval failed", "<h1>Approval failed</h1><p>The form does not match this email.</p>", 403);
 
   const record = await getSendApproval(env, approvalId);
@@ -347,11 +350,7 @@ export async function handleSendApprovalDecision(env: Env, request: Request, app
       if (outcome.reason === "permission") {
         return page("Permission denied", `<h1>Email not sent</h1><p class="status">${escapeHtml(outcome.message)}</p>`, 403);
       }
-      return page(
-        "Draft changed",
-        '<h1>Email not sent</h1><p class="status">The Fastmail draft changed after this approval was created. Start the send again to review the current version.</p>',
-        409,
-      );
+      return page("Draft changed", DRAFT_CHANGED, 409);
     case "conflict": {
       const final = outcome.record ? terminalPage(outcome.record) : null;
       if (final) return final;
@@ -367,11 +366,7 @@ export async function handleSendApprovalDecision(env: Env, request: Request, app
       // and the review link starts a fresh, guarded attempt.
       const final = outcome.record ? terminalPage(outcome.record) : null;
       if (final) return final;
-      return page(
-        "Send not completed",
-        `<h1>Email not sent</h1><p class="status">${escapeHtml(outcome.message)}</p><p>Nothing was sent, so it is safe to try again. <a href="/approve/send/${encodeURIComponent(approvalId)}">Review and try again</a>.</p>`,
-        502,
-      );
+      return tryAgainPage(approvalId, outcome.message);
     }
     case "uncertain":
       return page("Send status uncertain", `<h1>Send status needs checking</h1><p class="status">${escapeHtml(outcome.message)}</p><p>For safety, this approval cannot be retried. Check Fastmail Sent and Drafts before starting another send.</p>`, 502);

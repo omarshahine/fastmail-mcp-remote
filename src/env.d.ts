@@ -14,7 +14,7 @@ interface WorkerBindings {
   /** One Durable Object per short-lived outbound approval. */
   SEND_APPROVALS: DurableObjectNamespace;
   /** Kill switch for inline approval of low-risk replies. Defaults to "on". */
-  INLINE_REPLY_APPROVAL?: "on" | "off";
+  INLINE_REPLY_APPROVAL?: "trust-client" | "off";
   /** One Durable Object per short-lived OAuth authorization code. */
   AUTHORIZATION_CODES: DurableObjectNamespace;
   /**

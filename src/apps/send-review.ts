@@ -10,9 +10,10 @@
  * `srcdoc` iframe.
  */
 
-import { approvalUrl, getSendApproval, type SendApprovalRecord } from "../send-approval";
+import { approvalUrl, getSendApproval, ownsApproval, type SendApprovalRecord } from "../send-approval";
 import { buildEmailPreviewDocument } from "../email-preview";
 import { inlineReplyApprovalEnabled } from "../inline-approval";
+import { authorizeApproval } from "../send-execution";
 import type { ToolContext } from "../tools";
 import { renderAppPage, UNMARK_SCRIPT } from "./page";
 
@@ -27,7 +28,7 @@ export interface SendReviewView {
   cc: string[];
   bcc: string[];
   subject: string;
-  /** Sanitized, script-free preview document for a sandboxed iframe; "" when the draft is gone. */
+  /** Sanitized, script-free preview document for a sandboxed iframe; "" when the draft is gone or the right to send it. */
   previewDocument: string;
   /** True for a pending approval marked inline-eligible at creation while INLINE_REPLY_APPROVAL is on. */
   canApproveInline: boolean;
@@ -43,10 +44,8 @@ export async function buildSendReviewView(
   /** Whether this request's client has `ui_approve_send` registered. */
   options: { inlineApprovalEnabled?: boolean } = {},
 ): Promise<SendReviewView | null> {
-  const currentUser = ctx.getCurrentUser();
-  if (!currentUser) return null;
   const record = await getSendApproval(ctx.env, approvalId);
-  if (!record || record.userLogin.toLowerCase() !== currentUser.toLowerCase()) return null;
+  if (!record || !ownsApproval(ctx, record)) return null;
 
   const view: SendReviewView = {
     approvalId: record.id,
@@ -70,7 +69,9 @@ export async function buildSendReviewView(
 
   // Once sent (or deleted) the email is no longer a draft and the snapshot
   // read fails. The card still needs the status, so report it without content.
+  // The same when the connection may no longer do this send, as on the review page.
   try {
+    if (!(await authorizeApproval(ctx.env, record)).allowed) throw new Error("No right to this send");
     const snapshot = await ctx.getJmapClient().getDraftApprovalSnapshot(record.draftId);
     view.from = snapshot.from;
     view.to = snapshot.to;

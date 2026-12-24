@@ -8,6 +8,39 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## Unreleased
 
+### Added
+- An access screen with Read, Write and Send levels, shown after sign-in and
+  before the authorization code is made, also for `/get-token`. The levels are
+  stored on the connection and checked together with the account config on every
+  path. Connections that exist keep the rights of their account until you remove
+  them. See **Access Levels** in README.md.
+- Connections with levels have KV names of their own, so an older version refuses
+  them after a rollback.
+- Sign-in, the access screen and the send review page are bound to the browser
+  that started them, and the Access sign-in uses a nonce.
+- `check_function_availability`, `fastmail auth` and `fastmail permissions` show
+  the levels of the connection.
+
+### Changed
+- `INLINE_REPLY_APPROVAL` is now off by default, and `on` no longer turns it on.
+  The server cannot tell a click in the review card from a call by the model, so
+  every reply goes through the review page. `trust-client` turns it back on.
+- Action URLs, attachment links and send approvals stop working when the
+  connection that made them is removed or loses the right. The send review page
+  no longer opens then either.
+  When the rights cannot be read for a moment, nothing is used up and the answer
+  says to try again; the access screen does the same.
+- The send review page says how many minutes are left, not a time in UTC.
+- The access screen names what the account has turned off, and describes only the
+  rest.
+- Attachment links made by the version before this one (5 minutes at most) stop
+  working with the upgrade.
+- `create_calendar_event` with `participants` also needs the Send level, and an
+  account that has Send turned on.
+- The send review page labels Cc and Bcc, and says "Draft changed" when the draft
+  was edited, sent or deleted, also when Fastmail gave it a new id.
+- `/register` refuses a `client_name` over 1000 characters.
+
 ### Removed
 - The `FastmailMCP` session Durable Object, its `MCP_OBJECT` binding and the
   unused `filterToolsListResponse`, `filterSseToolsListResponse` and
@@ -20,6 +53,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deleted class.
 
 ### Fixed
+- An inline picture, sound or video that JMAP lists only in the body is now on the
+  send review page, and stays with forwards, copies and edited drafts.
+- Every email action URL has its own signature, so two connections can no longer
+  share one.
 - Attachment downloads return a safe local basename and URL without generating
   shell commands from received filenames.
 - Session revocation now blocks all issued access tokens through their shared

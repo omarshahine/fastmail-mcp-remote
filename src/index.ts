@@ -4,18 +4,19 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { createMcpHandler } from "agents/mcp/server";
 import { DynamicWorkerExecutor } from "@cloudflare/codemode";
 import { buildCodeModeServer } from "./openapi-adapter";
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
 import {
   handleOAuthDiscovery,
   handleAuthorize,
   handleCallback,
+  handleConsent,
   handleToken,
   handleRegister,
   handleGetToken,
   handleGetTokenCallback,
 } from "./oauth-handler";
 import { validateAccessToken } from "./oauth-utils";
-import { getPermissionsConfig, getUserConfig, getVisibleTools } from "./permissions";
+import { authorizeLaterUse, DOWNLOAD_PREFIX, parseLevels, visibleToolsFor, type Grant, type GrantRef } from "./access-levels";
 import { verifyAction, nonceKey } from "./action-urls";
 import { FastmailAuth } from "./fastmail-auth";
 import { JmapClient } from "./jmap-client";
@@ -26,6 +27,7 @@ import {
   handleSendApprovalDecision,
   handleSendApprovalStart,
 } from "./send-approval-auth";
+import { inlineReplyApprovalEnabled } from "./inline-approval";
 import { SendApprovalStore } from "./send-approval";
 import { OAuthCodeStore } from "./oauth-code-store";
 import { MAX_TOOL_INPUT_ELEMENTS, readMcpBody } from "./mcp-input";
@@ -67,6 +69,27 @@ app.get("/.well-known/oauth-authorization-server", (c) => {
   return handleOAuthDiscovery(new URL(c.req.url));
 });
 
+// Sign-in answers. Their addresses hold codes and their pages hold one-time
+// values, so no other page may read, frame or keep them, whatever the answer is.
+const protectSignIn: MiddlewareHandler<{ Bindings: Env }> = async (c, next) => {
+  await next();
+  const headers = c.res.headers;
+  headers.set("Cache-Control", "no-store");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  if (!headers.has("Content-Security-Policy")) {
+    headers.set("Content-Security-Policy", "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'");
+  }
+  // A redirect is never a document that can be read. On the redirect back to a
+  // client this header would only cut a sign-in popup from the window waiting for it.
+  // The access screen and the page back to the client set their own value for the same reason.
+  if (!headers.has("Location") && !headers.has("Cross-Origin-Opener-Policy")) headers.set("Cross-Origin-Opener-Policy", "same-origin");
+};
+for (const path of ["/mcp/authorize", "/mcp/callback", "/mcp/consent", "/get-token", "/get-token/callback", "/approve/send/*"]) {
+  app.use(path, protectSignIn);
+}
+
 // OAuth endpoints
 app.get("/mcp/authorize", async (c) => {
   return handleAuthorize(c.req.raw, c.env, new URL(c.req.url));
@@ -76,9 +99,14 @@ app.get("/mcp/callback", async (c) => {
   const url = new URL(c.req.url);
   const state = url.searchParams.get("state");
   if (state && await c.env.OAUTH_KV.get(`send-approval-auth:${state}`)) {
-    return handleSendApprovalCallback(c.env, url);
+    return handleSendApprovalCallback(c.env, c.req.raw, url);
   }
   return handleCallback(c.req.raw, c.env, new URL(c.req.url));
+});
+
+// The answer to the access screen, for both sign-in flows.
+app.post("/mcp/consent", async (c) => {
+  return handleConsent(c.req.raw, c.env, new URL(c.req.url));
 });
 
 app.post("/mcp/token", async (c) => {
@@ -108,7 +136,7 @@ app.get("/get-token/callback", async (c) => {
 
 // Authenticated, short-lived review flow for server-enforced outbound approval.
 app.get("/approve/send/:approvalId", (c) => {
-  return handleSendApprovalStart(c.env, new URL(c.req.url));
+  return handleSendApprovalStart(c.env, c.req.raw, new URL(c.req.url));
 });
 
 app.post("/approve/send/:approvalId", (c) => {
@@ -159,6 +187,11 @@ function unauthorizedResponse(c: { req: { url: string } }, error: string, descri
   });
 }
 
+/** The connection behind a validated Bearer token. */
+function grantOf(token: NonNullable<Awaited<ReturnType<typeof validateAccessToken>>>): Grant {
+  return { id: token.grantId, userLogin: token.user_login, levels: parseLevels(token.levels) };
+}
+
 // ─── Code Mode endpoint ────────────────────────────────────────────────────
 // Exposes `search` for progressive OpenAPI discovery and `execute` for running
 // JavaScript that chains Fastmail operations in an isolated Dynamic Worker.
@@ -194,15 +227,14 @@ app.post("/mcp/code", async (c) => {
   if ("response" in body) return withTokenExpiresAt(body.response, tokenInfo.expiresAt);
 
   // Build a fresh McpServer with permission-filtered tools
-  const config = await getPermissionsConfig(c.env.OAUTH_KV);
-  const userConfig = getUserConfig(config, tokenInfo.user_login);
-  const visibleTools = getVisibleTools(userConfig);
+  const grant = grantOf(tokenInfo);
+  const visibleTools = await visibleToolsFor(c.env, grant);
 
   const upstreamServer = new McpServer(
     { name: "Fastmail MCP", version: "1.0.0" },
     { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS },
   );
-  const ctx = buildToolContext(c.env, tokenInfo.user_login, undefined, true);
+  const ctx = buildToolContext(c.env, grant, undefined, true);
   registerAllTools(upstreamServer, ctx, visibleTools);
 
   // Wrap with search+execute Code Mode: ~1,000 tokens instead of every operation schema
@@ -244,11 +276,10 @@ async function handleMcp(c: Context<{ Bindings: Env }>): Promise<Response> {
     return unauthorizedResponse(c, "invalid_token", "Invalid or expired access token");
   }
 
-  // The permission-filtered tool set decides what is registered; the user
-  // identity also drives the inner defense-in-depth checks in buildToolContext.
-  const config = await getPermissionsConfig(c.env.OAUTH_KV);
-  const userConfig = getUserConfig(config, tokenInfo.user_login);
-  const visibleTools = getVisibleTools(userConfig);
+  // The permission-filtered tool set decides what is registered; the grant
+  // also drives the check around every tool call in buildToolContext.
+  const grant = grantOf(tokenInfo);
+  const visibleTools = await visibleToolsFor(c.env, grant);
 
   // Bound and consume the stream once before JSON parsing; reuse the parsed
   // body for era telemetry, MCP Apps and both SDK protocol lanes.
@@ -266,12 +297,12 @@ async function handleMcp(c: Context<{ Bindings: Env }>): Promise<Response> {
     method: typeof rpcMethod === "string" ? rpcMethod : c.req.method,
   }));
 
-  const requestStateCodec = createMcpRequestStateCodec(c.env, tokenInfo.user_login);
+  const requestStateCodec = createMcpRequestStateCodec(c.env, grant);
   const apps = clientSupportsApps(parsedBody, isLegacy);
-  const inlineApproval = clientSupportsInlineApproval(parsedBody, isLegacy);
+  const inlineApproval = inlineReplyApprovalEnabled(c.env) && clientSupportsInlineApproval(parsedBody, isLegacy);
   const handler = createMcpHandler(() => createFastmailMcpServer({
     env: c.env,
-    userLogin: tokenInfo.user_login,
+    grant,
     visibleTools,
     requestStateCodec,
     apps,
@@ -316,19 +347,26 @@ app.get("/download/:token", async (c) => {
   const token = c.req.param("token");
 
   // Look up token in KV
-  const tokenData = (await c.env.OAUTH_KV.get(`download:${token}`, "json")) as {
+  type DownloadLink = {
     downloadUrl: string;
     filename: string;
     mimeType: string;
     size: number;
-  } | null;
+    owner?: GrantRef;
+  };
+  const key = DOWNLOAD_PREFIX + token;
+  const tokenData = await c.env.OAUTH_KV.get<DownloadLink>(key, "json");
 
-  if (!tokenData) {
+  // A link that names no connection cannot be checked, so it is not served.
+  if (!tokenData?.owner?.grantId) {
     return c.json({ error: "Invalid or expired download token" }, 404);
   }
 
-  // Delete token immediately (single-use)
-  await c.env.OAUTH_KV.delete(`download:${token}`);
+  const allowed = await authorizeLaterUse(c.env, tokenData.owner, "download_attachment");
+  if (!allowed.allowed) return c.json({ error: allowed.error }, allowed.temporary ? 503 : 403);
+
+  // Use up the token (single-use) only now, so that a failed check does not cost the link.
+  await c.env.OAUTH_KV.delete(key);
 
   // Fetch from Fastmail using the API token
   const response = await fetch(tokenData.downloadUrl, {
@@ -396,6 +434,7 @@ app.post("/api/action/:action/:emailId", async (c) => {
   const mid = c.req.query("mid") || "";
   const expStr = c.req.query("exp") || "0";
   const sig = c.req.query("sig") || "";
+  const id = c.req.query("id") || "";
   const exp = parseInt(expStr, 10);
   const cors = corsHeaders(c.env, c.req.header("Origin") ?? null);
 
@@ -416,16 +455,30 @@ app.post("/api/action/:action/:emailId", async (c) => {
     return c.json({ ok: false, error: "Server misconfigured." }, { status: 500, headers: cors });
   }
 
-  const valid = await verifyAction(action, emailId, mid, exp, sig, signingKey);
+  const valid = await verifyAction(action, emailId, mid, exp, sig, signingKey, id);
   if (!valid) {
     return c.json({ ok: false, error: "Invalid or expired signature." }, { status: 403, headers: cors });
   }
 
-  // Single-use enforcement: consume the nonce (reject if already used)
+  // Single-use enforcement: reject if already used
   const nonce = await c.env.OAUTH_KV.get(nonceKey(sig));
   if (!nonce) {
     return c.json({ ok: false, error: "Action URL already used." }, { status: 409, headers: cors });
   }
+
+  // The URL can do no more than the connection that made it can do now. A bare
+  // "1" is a URL made before access levels existed; those last 24 hours at most.
+  if (nonce !== "1") {
+    const owner = JSON.parse(nonce) as GrantRef;
+    for (const tool of ["generate_email_action_urls", action === "archive" ? "move_email" : "delete_email"]) {
+      const allowed = await authorizeLaterUse(c.env, owner, tool);
+      if (!allowed.allowed) {
+        return c.json({ ok: false, error: allowed.error }, { status: allowed.temporary ? 503 : 403, headers: cors });
+      }
+    }
+  }
+
+  // Use up the nonce only now, so that a failed check does not cost the URL.
   await c.env.OAUTH_KV.delete(nonceKey(sig));
 
   // Execute the action using a direct JmapClient (no Durable Object needed)

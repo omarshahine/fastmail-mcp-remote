@@ -21,9 +21,10 @@ import { z } from "zod";
 import { marked } from "marked";
 import { formatEmailAsMarkdown, htmlToMarkdown } from "./html-to-markdown";
 import { FastmailAuth } from "./fastmail-auth";
-import { JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
+import { allAttachments, JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
 import { ContactsCalendarClient } from "./contacts-calendar";
-import { getPermissionsConfig, getUserConfig, getVisibleTools, isToolAllowed, TOOL_CATEGORIES } from "./permissions";
+import { getPermissionsConfig, getUserConfig, TOOL_CATEGORIES } from "./permissions";
+import { authorizeTool, DOWNLOAD_PREFIX, visibleToolsFor, type Grant } from "./access-levels";
 import { markToolResult, markUntrustedText, isExternalDataTool, getDatamarkingPreamble } from "./prompt-guard";
 import { generateActionUrls } from "./action-urls";
 import { TOOL_ANNOTATIONS } from "./tool-annotations";
@@ -34,6 +35,7 @@ import {
   digestSendSnapshot,
   getSendApproval,
   getSendApprovalMode,
+  ownsApproval,
   type SendApprovalRecord,
   type SendApprovalRequestState,
 } from "./send-approval";
@@ -93,6 +95,8 @@ export interface GuardOptions {
 export interface ToolContext {
   env: Env;
   getCurrentUser: () => string | null;
+  /** The connection this request belongs to. What it prepares for later use is tied to it. */
+  grant?: Grant;
   getJmapClient: () => JmapClient;
   getContactsCalendarClient: () => ContactsCalendarClient;
   checkToolPermission: (
@@ -113,19 +117,18 @@ export interface ToolContext {
  */
 export function buildToolContext(
   env: Env,
-  userLogin: string,
+  grant: Grant,
   modernMcp?: ToolContext["modernMcp"],
   forceServerApproval = false,
 ): ToolContext {
   return {
     env,
-    getCurrentUser: () => userLogin,
+    getCurrentUser: () => grant.userLogin,
+    grant,
     getJmapClient: () => new JmapClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN })),
     getContactsCalendarClient: () => new ContactsCalendarClient(new FastmailAuth({ apiToken: env.FASTMAIL_API_TOKEN })),
     checkToolPermission: async (toolName, args) => {
-      const config = await getPermissionsConfig(env.OAUTH_KV);
-      const userConfig = getUserConfig(config, userLogin);
-      const result = isToolAllowed(userConfig, toolName, args);
+      const result = await authorizeTool(env, grant, toolName, args);
       if (!result.allowed) {
         return { content: [{ text: `Error: ${result.error}`, type: "text" }], isError: true };
       }
@@ -342,7 +345,7 @@ async function resumeSendApproval(
     return { content: [{ type: "text", text: "Email not sent. Approval state does not match this request." }], isError: true };
   }
   const record = await getSendApproval(ctx.env, state.approvalId);
-  if (!record || record.draftId !== state.draftId || record.payloadDigest !== state.payloadDigest) {
+  if (!record || !ownsApproval(ctx, record) || record.draftId !== state.draftId || record.payloadDigest !== state.payloadDigest) {
     return { content: [{ type: "text", text: "Email not sent. Approval state is invalid or expired." }], isError: true };
   }
   const url = approvalUrl(ctx.env, record.id);
@@ -388,6 +391,7 @@ async function prepareSendApproval(
     (await isInlineReplyEligible(client, snapshot));
   const record = await createSendApproval(ctx.env, {
     userLogin: currentUser,
+    ...(ctx.grant ? { grantId: ctx.grant.id } : {}),
     toolName,
     draftId,
     payloadDigest,
@@ -574,7 +578,7 @@ function extractForwardBlock(draft: any): { forwardText: string; forwardHtml: st
 
 /** The original email's attachments (including inline cid: images), re-referenced by blobId. */
 function forwardedAttachments(original: any) {
-  return (original.attachments || [])
+  return allAttachments(original)
     .filter((att: any) => att.blobId)
     .map((att: any) => ({
       blobId: att.blobId,
@@ -714,6 +718,17 @@ export function createToolRegistrar(
   } as unknown as ToolRegistrar;
 }
 
+const attachmentInputs = z
+  .array(
+    z.object({
+      filename: z.string().describe("Filename for the attachment (e.g., 'report.pdf')"),
+      mimeType: z.string().describe("MIME type (e.g., 'application/pdf', 'image/png')"),
+      content: z.string().describe("Base64-encoded file content"),
+    }),
+  )
+  .optional()
+  .describe("File attachments (optional). Each attachment needs filename, mimeType, and base64 content. Max 25MB per file.");
+
 /**
  * Register all Fastmail MCP tools on the given server.
  *
@@ -824,16 +839,7 @@ export function registerAllTools(
             .string()
             .optional()
             .describe("Markdown body (optional). Converted to HTML automatically. Takes precedence over htmlBody if both provided."),
-          attachments: z
-            .array(
-              z.object({
-                filename: z.string().describe("Filename for the attachment (e.g., 'report.pdf')"),
-                mimeType: z.string().describe("MIME type (e.g., 'application/pdf', 'image/png')"),
-                content: z.string().describe("Base64-encoded file content"),
-              }),
-            )
-            .optional()
-            .describe("File attachments (optional). Each attachment needs filename, mimeType, and base64 content. Max 25MB per file."),
+          attachments: attachmentInputs,
           inReplyTo: z
             .array(z.string())
             .optional()
@@ -952,16 +958,7 @@ export function registerAllTools(
           .string()
           .optional()
           .describe("Markdown body (optional). Converted to HTML automatically. Takes precedence over htmlBody if both provided."),
-        attachments: z
-          .array(
-            z.object({
-              filename: z.string().describe("Filename for the attachment (e.g., 'report.pdf')"),
-              mimeType: z.string().describe("MIME type (e.g., 'application/pdf', 'image/png')"),
-              content: z.string().describe("Base64-encoded file content"),
-            }),
-          )
-          .optional()
-          .describe("File attachments (optional). Each attachment needs filename, mimeType, and base64 content. Max 25MB per file."),
+        attachments: attachmentInputs,
         inReplyTo: z
           .array(z.string())
           .optional()
@@ -1014,7 +1011,7 @@ export function registerAllTools(
     server.registerTool(
       "reply_to_email",
       {
-        description: "Reply to an email with proper threading and quoting, just like Fastmail's reply button. Automatically handles recipients, subject, threading headers, and quotes the original message. This is the ONLY correct way to draft or send a reply. With sendImmediately=false (default), it creates a reply draft. With sendImmediately=true in required-approval mode, it returns an authenticated review URL and submits only after approval. Do NOT use create_draft for replies.",
+        description: "Reply to an email with proper threading and quoting, just like Fastmail's reply button. Automatically handles recipients, subject, threading headers, and quotes the original message. Supports file attachments via base64-encoded content. This is the ONLY correct way to draft or send a reply. With sendImmediately=false (default), it creates a reply draft. With sendImmediately=true in required-approval mode, it returns an authenticated review URL and submits only after approval. Do NOT use create_draft for replies.",
         inputSchema: {
           emailId: z.string().describe("ID of the email to reply to"),
           body: z.string().describe("Your reply message (plain text)"),
@@ -1029,13 +1026,14 @@ export function registerAllTools(
             .string()
             .optional()
             .describe("Sender email address (optional, defaults to account primary email). Use list_identities to see available aliases."),
+          attachments: attachmentInputs,
           replyAll: z.boolean().default(false).describe("If true, reply to all recipients (sender + CC). Default is reply to sender only."),
           sendImmediately: z.boolean().default(false).describe("If true, send the reply immediately. If false (default), create a draft."),
           excludeQuote: z.boolean().default(false).describe("If true, don't include quoted original message. Default includes quote."),
         },
         _meta: SEND_REVIEW_META,
       },
-      async ({ emailId, body, htmlBody, markdownBody, from, replyAll, sendImmediately, excludeQuote }, extra) => {
+      async ({ emailId, body, htmlBody, markdownBody, from, replyAll, sendImmediately, excludeQuote, attachments }, extra) => {
         // DEFENSE-IN-DEPTH: Block delegates from sending replies immediately
         if (sendImmediately) {
           const denied = await ctx.checkToolPermission('reply_to_email', { sendImmediately: true });
@@ -1091,46 +1089,31 @@ export function registerAllTools(
             ? `<div>${replyHtml}</div>${quotedHtml}`
             : `<div style="white-space: pre-wrap;">${body.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>${quotedHtml}`;
 
+          const reply = {
+            to: toRecipients,
+            cc: ccRecipients.length > 0 ? ccRecipients : undefined,
+            from,
+            subject,
+            textBody: finalTextBody,
+            htmlBody: finalHtmlBody,
+            inReplyTo,
+            references,
+            attachments,
+          };
+
           if (sendImmediately) {
             if (requiresServerApproval(ctx)) {
-              const draftId = await client.createDraft({
-                to: toRecipients,
-                cc: ccRecipients.length > 0 ? ccRecipients : undefined,
-                from,
-                subject,
-                textBody: finalTextBody,
-                htmlBody: finalHtmlBody,
-                inReplyTo,
-                references,
-              });
+              const draftId = await client.createDraft(reply);
               return await prepareSendApproval(ctx, extra, "reply_to_email", draftId, {
                 inlineApprovalEnabled: server.inlineApprovalEnabled,
               });
             }
-            const submissionId = await client.sendEmail({
-              to: toRecipients,
-              cc: ccRecipients.length > 0 ? ccRecipients : undefined,
-              from,
-              subject,
-              textBody: finalTextBody,
-              htmlBody: finalHtmlBody,
-              inReplyTo,
-              references,
-            });
+            const submissionId = await client.sendEmail(reply);
             return sentResult(
               `Reply sent successfully. Submission ID: ${submissionId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}`,
             );
           } else {
-            const draftId = await client.createDraft({
-              to: toRecipients,
-              cc: ccRecipients.length > 0 ? ccRecipients : undefined,
-              from,
-              subject,
-              textBody: finalTextBody,
-              htmlBody: finalHtmlBody,
-              inReplyTo,
-              references,
-            });
+            const draftId = await client.createDraft(reply);
             return draftResult(
               `Reply draft created successfully. Draft ID: ${draftId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}\nSubject: ${subject}`,
               draftId,
@@ -1309,7 +1292,7 @@ export function registerAllTools(
 
         const currentUser = ctx.getCurrentUser();
         const record = currentUser ? await getSendApproval(ctx.env, approvalId) : null;
-        if (!currentUser || !record || record.userLogin.toLowerCase() !== currentUser.toLowerCase()) {
+        if (!currentUser || !record || !ownsApproval(ctx, record)) {
           return sendToolError("Approval not found.");
         }
         // Eligibility is fixed at creation, so the kill switch is re-checked here:
@@ -1401,7 +1384,7 @@ export function registerAllTools(
   if (shouldRegister("update_draft")) {
     server.tool(
       "update_draft",
-      "Edit the body of an existing draft, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and attachments are preserved automatically. For a reply or forward draft, provide only your message text: the quoted original (or forwarded message) is re-derived and re-appended beneath it (from `replyToEmailId` if given, otherwise found via the draft's In-Reply-To header; a forward draft keeps its existing forwarded block). Only messages in Drafts can be edited.",
+      "Edit the body of an existing draft, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. Use attachments to add files to the draft. For a reply or forward draft, provide only your message text: the quoted original (or forwarded message) is re-derived and re-appended beneath it (from `replyToEmailId` if given, otherwise found via the draft's In-Reply-To header; a forward draft keeps its existing forwarded block). Only messages in Drafts can be edited.",
       {
         draftId: z.string().describe("ID of the draft to edit."),
         body: z.string().describe("The new message body (plain text). For a reply draft, provide only your message — the quoted original is re-appended automatically."),
@@ -1410,6 +1393,7 @@ export function registerAllTools(
           .string()
           .optional()
           .describe("New message body (Markdown, optional). Converted to HTML automatically. Takes precedence over htmlBody if both provided."),
+        attachments: attachmentInputs,
         replyToEmailId: z
           .string()
           .optional()
@@ -1419,7 +1403,7 @@ export function registerAllTools(
           .default(false)
           .describe("If true, don't include a quoted original — your body becomes the entire draft. Default re-derives and keeps the quote for reply drafts."),
       },
-      async ({ draftId, body, htmlBody, markdownBody, replyToEmailId, excludeQuote }) => {
+      async ({ draftId, body, htmlBody, markdownBody, replyToEmailId, excludeQuote, attachments }) => {
         try {
           const client = ctx.getJmapClient();
           const draft = await client.getEmailById(draftId);
@@ -1464,6 +1448,7 @@ export function registerAllTools(
             textBody: finalTextBody,
             htmlBody: finalHtmlBody,
             draft,
+            attachments,
           });
 
           return {
@@ -1673,12 +1658,13 @@ export function registerAllTools(
 
           const token = crypto.randomUUID();
           await ctx.env.OAUTH_KV.put(
-            `download:${token}`,
+            DOWNLOAD_PREFIX + token,
             JSON.stringify({
               downloadUrl: metadata.downloadUrl,
               filename,
               mimeType: metadata.mimeType,
               size: metadata.size,
+              ...(ctx.grant ? { owner: { grantId: ctx.grant.id, userLogin: ctx.grant.userLogin } } : {}),
             }),
             { expirationTtl: 300 },
           );
@@ -2136,7 +2122,7 @@ export function registerAllTools(
   if (shouldRegister("create_calendar_event")) {
     server.tool(
       "create_calendar_event",
-      "Create a new calendar event",
+      "Create a new calendar event. With participants it also needs the Send access level, because guests can get an invitation by email.",
       {
         calendarId: z.string().describe("ID of the calendar to create the event in"),
         title: z.string().describe("Event title"),
@@ -2190,8 +2176,12 @@ export function registerAllTools(
         const denied = await ctx.checkToolPermission("generate_email_action_urls");
         if (denied) return denied;
 
+        if (!ctx.grant) throw new Error("Authenticated connection is unavailable");
         const workerUrl = ctx.env.WORKER_URL;
-        const urls = await generateActionUrls(emailIds, archiveMailboxId, workerUrl, ctx.env.ACTION_SIGNING_KEY, ctx.env.OAUTH_KV);
+        const urls = await generateActionUrls(emailIds, archiveMailboxId, workerUrl, ctx.env.ACTION_SIGNING_KEY, ctx.env.OAUTH_KV, {
+          grantId: ctx.grant.id,
+          userLogin: ctx.grant.userLogin,
+        });
         return {
           content: [{ text: JSON.stringify(urls), type: "text" }],
         };
@@ -2213,9 +2203,8 @@ export function registerAllTools(
         const currentUser = ctx.getCurrentUser();
         if (currentUser) {
           const config = await getPermissionsConfig(ctx.env.OAUTH_KV);
-          const userConfig = getUserConfig(config, currentUser);
-          toolsVisible = getVisibleTools(userConfig);
-          userRole = userConfig.role;
+          userRole = getUserConfig(config, currentUser).role;
+          toolsVisible = await visibleToolsFor(ctx.env, ctx.grant ?? { userLogin: currentUser });
         } else {
           toolsVisible = new Set(Object.keys(TOOL_CATEGORIES));
         }
@@ -2293,6 +2282,8 @@ export function registerAllTools(
           capabilities: Object.keys(session.capabilities),
           authenticatedUser: currentUser || "authenticated via OAuth",
           role: userRole,
+          // Absent on a connection made before access levels existed.
+          ...(ctx.grant?.levels ? { accessLevels: ctx.grant.levels } : {}),
         };
 
         return {
