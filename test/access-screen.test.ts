@@ -36,6 +36,81 @@ async function expectNothing(worker: Worker, response: Response, status: number)
 
 const box = (html: string, level: string) => html.match(new RegExp(`<input[^>]*id="level-${level}"[^>]*>`))![0];
 
+/** The words below a box. */
+const about = (html: string, level: string) =>
+  html.match(new RegExp(`<p id="about-${level}">([\\s\\S]*?)</p>`))![1].replace(/<[^>]+>/g, "");
+
+describe("the text of each level says only what is on", () => {
+  const WAIT = "wait for your approval on a web page that we open for you";
+  const INVITATIONS = "Invitations to guests of calendar events (with Write) go out without your approval";
+  const FULL = {
+    read: "Search and read your email, contacts and calendars. Always on.",
+    write: "Draft emails and replies, move, delete and organize your email, and add events to your calendars",
+    send: `Emails ${WAIT}. ${INVITATIONS}`,
+  };
+
+  it.each<[string, string[], Partial<typeof FULL>]>([
+    ["everything on", [], {}],
+    ["contacts and calendars off", ["CONTACTS", "CALENDAR_READ", "CALENDAR_WRITE"], {
+      read: "Search and read your email. Always on. Contacts and calendars are off for this account.",
+      write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
+      send: `Emails ${WAIT}`,
+    }],
+    ["contacts off", ["CONTACTS"], { read: "Search and read your email and calendars. Always on. Contacts are off for this account." }],
+    ["email off", ["EMAIL_READ"], { read: "Search and read your contacts and calendars. Always on. Searching and opening email is off for this account." }],
+    ["email off everywhere", ["EMAIL_READ", "DRAFT", "REPLY", "INBOX_MANAGE", "SEND"], {
+      read: "Search and read your contacts and calendars. Always on. Email is off for this account.",
+      write: "Add events to your calendars. Drafts are off for this account. Moving, deleting and organizing email is off for this account.",
+      send: "Not available for this account.",
+    }],
+    ["calendars can be written but not read", ["CONTACTS", "CALENDAR_READ"], {
+      read: "Search and read your email. Always on. Reading contacts and calendars is off for this account.",
+    }],
+    ["nothing to read", ["EMAIL_READ", "CONTACTS", "CALENDAR_READ"], {
+      read: "See which functions it may use, your sign-in address and your role. Always on. Searching and opening email is off for this account. Reading contacts and calendars is off for this account.",
+    }],
+    ["only calendar writes off", ["CALENDAR_WRITE"], {
+      write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
+      send: `Emails ${WAIT}`,
+    }],
+    ["only calendar events to write", ["DRAFT", "REPLY", "INBOX_MANAGE"], {
+      write: "Add events to your calendars. Drafts are off for this account. Moving, deleting and organizing email is off for this account.",
+      send: `New emails and copies ${WAIT}. ${INVITATIONS}. Sending replies and forwards is off for this account.`,
+    }],
+    ["new drafts off", ["DRAFT"], {
+      write: "Draft replies and forwards, move, delete and organize your email, and add events to your calendars. Creating new drafts and editing drafts is off for this account.",
+    }],
+    ["META off: not named, because its one tool reads no email, contacts or calendars", ["META"], {}],
+    ["replies off", ["REPLY"], {
+      write: "Draft new emails, move, delete and organize your email, and add events to your calendars. Creating reply and forward drafts is off for this account.",
+      send: `New emails and copies ${WAIT}. ${INVITATIONS}. Sending replies and forwards is off for this account.`,
+    }],
+    // A guest needs the right to send new email too, so there are no invitations here.
+    ["new email off", ["SEND"], {
+      send: `Replies and forwards ${WAIT}. Sending new emails and copies, and inviting guests to calendar events, is off for this account.`,
+    }],
+    ["new email and calendar events off", ["SEND", "CALENDAR_WRITE"], {
+      write: "Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.",
+      send: `Replies and forwards ${WAIT}. Sending new emails and copies is off for this account.`,
+    }],
+    ["all writing off", ["DRAFT", "REPLY", "INBOX_MANAGE", "CALENDAR_WRITE", "SEND"], {
+      write: "Not available for this account.", send: "Not available for this account.",
+    }],
+  ])("%s", async (_name, disabled, changed) => {
+    const { html } = await openScreen({ disabled });
+    expect({ read: about(html, "read"), write: about(html, "write"), send: about(html, "send") }).toEqual({ ...FULL, ...changed });
+  });
+
+  it.each([
+    [{ SEND_APPROVAL_MODE: "off" }, "Send replies and forwards on your behalf, without asking you first."],
+    [{ SEND_APPROVAL_MODE: "client" }, "Send replies and forwards on your behalf. This server does not ask you first: the app decides if it asks."],
+    [{ INLINE_REPLY_APPROVAL: "trust-client" }, `Replies and forwards ${WAIT}.`],
+  ])("also with %j when new email is off", async (vars, words) => {
+    const { html } = await openScreen({ vars, disabled: ["SEND"] });
+    expect(about(html, "send")).toBe(`${words} Sending new emails and copies, and inviting guests to calendar events, is off for this account.`);
+  });
+});
+
 describe("the access screen", () => {
   it("shows who asks, where the answer goes, who is signed in, and Read only by default", async () => {
     const { response, html } = await openScreen();
@@ -45,7 +120,7 @@ describe("the access screen", () => {
     expect(html).toContain(OWNER);
     for (const words of [
       "Search and read your email, contacts and calendars",
-      "Draft replies, move, delete and organize your email, and add events to your calendars",
+      "Draft emails and replies, move, delete and organize your email, and add events to your calendars",
       "Emails wait for your approval on a web page that we open for you. Invitations to guests of calendar events (with Write) go out without your approval", "It gets no other data", "that connection keeps its access until you remove it",
       ">Switch user<", ">Allow<", ">Cancel<",
     ]) expect(html).toContain(words);
@@ -76,10 +151,9 @@ describe("the access screen", () => {
   it("shows a level that the account does not have, and refuses it when posted anyway", async () => {
     const { worker, browser, html, hidden } = await openScreen({ role: "delegate" });
     expect(box(html, "send")).toMatch(/disabled/);
-    expect(html).toContain("Emails wait for your approval");
-    expect(html).toContain("Not available for this account");
+    expect(about(html, "send")).toBe("Not available for this account.");
     expect(box(html, "write")).not.toMatch(/disabled/);
-    expect(html).toContain("Partly turned off for this account"); // delegates cannot write calendars
+    expect(about(html, "write")).toBe("Draft emails and replies, and move, delete and organize your email. Adding calendar events is off for this account.");
     expect(await expectNothing(worker, await browser.post([...hidden, ["level", "send"], ALLOW]), 400)).toContain("does not have");
   });
 
