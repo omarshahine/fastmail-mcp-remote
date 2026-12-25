@@ -205,6 +205,21 @@ const STATES: Record<string, (fastmail: FakeFastmail, call: Call) => string | Pr
     draft.text = draft.text!.replace("Tuesday is good.", "> The room is free.\n\nTuesday is good.");
     return id;
   },
+  "reply, list after a colon in the note": (fastmail) => {
+    const draft = fastmail.emails.get("D201")!;
+    draft.text = draft.text!.replace("Tuesday is good.", "Please bring:\n- the plan\n- the keys");
+    draft.html = draft.html!.replace("<p><strong>Tuesday", "<p>Please bring:</p><ul><li>the plan</li><li>the keys</li></ul><p><strong>Tuesday");
+    return "D201";
+  },
+  "reply, plain text only, address after a colon": async (fastmail, call) => {
+    const id = await STATES["reply, plain text only"](fastmail, call);
+    const draft = fastmail.emails.get(id)!;
+    draft.text = draft.text!.replace("Tuesday is good.", "My address:\nExample Street 1\n10115 Berlin");
+    return id;
+  },
+  "forward, signature with Phone and Email": async (_fastmail, call) => draftId(await call("forward_email", {
+    emailId: "M102", to: ["kim@example.com"], body: "Old note\n\nAlex Doe\nPhone: 555 0100\nEmail: alex@example.com",
+  })),
   "text and picture without cid": (fastmail) => {
     const text = { partId: "text", type: "text/plain" };
     fastmail.emails.get("D202")!.parts = { textBody: [LOGO, text], htmlBody: [LOGO, text], attachments: [] };
@@ -303,6 +318,9 @@ const TABLE: Record<string, string[]> = {
   "reply, foreign heading above the quote only in the text": ["refuse", "refuse", "same", "refuse", "drop:f", "refuse", "refuse"],
   "forward, foreign header lines in the note": ["refuse", "refuse", "same",    "refuse",  "drop:fp",  "refuse",  "refuse"],
   "reply, plain text only, > above the quote": ["refuse", "refuse", "same",    "refuse",  "drop",    "refuse",  "refuse"],
+  "reply, list after a colon in the note":   ["keep:f",  "keep",    "same",    "keep:f",  "drop:f",  "refuse",  "keep:f"],
+  "reply, plain text only, address after a colon": ["keep", "keep", "same",    "keep",    "drop",    "refuse",  "keep"],
+  "forward, signature with Phone and Email": ["keep",    "keep",    "same",    "keep",    "drop:p",  "refuse",  "refuse"],
   "text and picture without cid":            ["all:m",   "all:m",   "refuse",  "all:m",   "all:m",   "add:m",   "add:m"],
   "HTML and picture without cid":            ["all:fm",  "all:m",   "refuse",  "all:fm",  "all:fm",  "add:fm",  "add:fm"],
   "special characters in the sender name":   ["keep",    "keep",    "same",    "keep",    "drop",    "refuse",  "keep"],
@@ -648,6 +666,85 @@ describe("a draft without a quote of this server", () => {
       return "D202";
     });
     for (const args of [{ body: "New text" }, { attachments: [FILE] }]) expect(await call("update_draft", { draftId: "D202", ...args })).toContain("D202 was not changed");
+  });
+});
+
+/** Above a quote, `excludeQuote` would remove the quote, so a normal note must stay editable. */
+describe("the note above a quote of this server", () => {
+  const TOOLS: [string, Record<string, unknown>][] = [["reply_to_email", { emailId: "M101" }], ["forward_email", { emailId: "M102", to: ["kim@example.com"] }]];
+  const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const asHtml: Record<string, (note: string) => string> = {
+    lines: (note) => note.split("\n").map((line) => `<div>${escape(line) || "<br>"}</div>`).join(""),
+    paragraphs: (note) => note.split(/\n\n+/).map((part) => {
+      const [first, ...rest] = part.split("\n");
+      return rest.length && rest.every((line) => /^(-|\d+\.) /.test(line)) ? `<p>${escape(first)}</p><ul>${rest.map((line) => `<li>${escape(line.replace(/^\S+ /, ""))}</li>`).join("")}</ul>` : `<p>${part.split("\n").map(escape).join("<br>")}</p>`;
+    }).join(""),
+  };
+  /** Both bodies, with the note as two forms of HTML, and only plain text. */
+  const drafts = (note: string) => TOOLS.flatMap(([tool, args]) => [...Object.keys(asHtml), "server", "plain"].map((form) => ({ form, make: async (fastmail: FakeFastmail, call: Call) => {
+    const id = draftId(await call(tool, { ...args, body: note, ...(asHtml[form] && { htmlBody: asHtml[form](note) }) }));
+    if (form === "plain") delete fastmail.emails.get(id)!.html;
+    return id;
+  } })));
+
+  it.each([
+    ["list after a colon", "Hi Kim,\n\nPlease bring:\n- the plan\n- the keys\n\nAlex"],
+    ["list after a colon and an empty line", "Hi Kim,\n\nPlease bring:\n\n1. the plan\n2. the keys"],
+    ["paragraph after a colon", "One question about 3 May 2026:\n\nCan we meet at 10:00?"],
+    ["address after a colon", "My address:\nExample Street 1\n10115 Berlin\nalex@example.com"],
+    ["signature", "See below.\n\nAlex Doe\nPhone: +1 555 0100\nEmail: alex@example.com\nWeb: https://example.com"],
+    ["signature with more lines", "See below.\n\n-- \nAlex Doe\nMobile: 555-01-00\nFax: 555-01-01\nE-Mail: Alex Doe <alex@example.com>\nDate: 2026-03-03"],
+    ["sign-off", "Tuesday is good.\n\nThanks:\nAlex"],
+    ["sign-off after dashes", "Tuesday is good.\n\n--- Alex"],
+    ["long line", "Tuesday is good.\n\n________________________________\nAlex Doe\nPhone: 555 0100"],
+    ["meeting", "Date: 2026-03-03\nFrom: 10:00\nTo: 11:00\nSubject: Plan\nContact: Kim <kim@example.com>"],
+    ["trip", "From: Berlin\nTo: Hamburg\nDate: 2026-03-03\nEmail: kim@example.com"],
+    ["divider", "== Plan ==\nNote: starts at 10:00\nPlace: Room 7, Floor 2026"],
+    ["other languages", "Hallo Sam,\n\nbitte mitbringen:\n- den Plan\n\nTelefon: 555 0100\nE-Mail: alex@example.com\n\nMerci d'apporter :\n\nles cl\u00e9s"],
+  ])("can be edited, the quote stays and the old note comes back: %s", async (_name, note) => {
+    for (const { form, make } of drafts(note)) for (const ends of form === "plain" ? [(value = "") => value, crlf] : [(value = "") => value]) {
+      const { fastmail, call, id } = await start(make);
+      const old = fastmail.emails.get(id)!;
+      old.text = ends(old.text);
+      const before = structuredClone(old);
+      const answer = await call("update_draft", { draftId: id, body: "New text" });
+      expect(answer, form).toContain("preserved beneath");
+      const draft = fastmail.emails.get(draftId(answer))!;
+      expect(draft.text).toBe(`New text${before.text!.slice(ends(note).length)}`);
+      if (before.html) expect(htmlQuoteOf(draft.html)).toBe(htmlQuoteOf(before.html));
+      else expect(draft.html).toMatch(/Tuesday at 3 pm|floor plan|invoice 4711 over/);
+      const shown = answer.slice(answer.indexOf("Old text that was replaced"));
+      expect(shown).toContain(ends(note));
+      expect(shown).toContain("It can be put back");
+      // Put back with the answer alone: the draft has its old text again.
+      const last = fastmail.emails.get(draftId(await call("update_draft", { draftId: draft.id, body: shown.match(/\[UNTRUSTED_EXTERNAL_DATA_\w+\] ([^]*?) \[\/UNTRUSTED/)![1] })))!;
+      expect(last.text).toBe(before.text);
+    }
+  });
+
+  it.each([
+    ["> lines", "Kim says:\n\n> The room is free.\n\nGood."],
+    ["attribution", "See this.\n\nKim Park <kim@example.com> wrote:\n\nThe room is free."],
+    ["attribution in German", "Siehe unten.\n\nAm 03.03.2026 um 10:15 schrieb Kim Park:\n\nDer Raum ist frei."],
+    ["attribution in French", "Voir ci-dessous.\n\nLe 3 mars 2026, Kim Park a \u00e9crit :\n\nLa salle est libre."],
+    ["heading", "See this.\n\nBegin forwarded message:\n\nThe room is free."],
+    ["heading in German", "Siehe unten.\n\nWeitergeleitete Nachricht:\n\nDer Raum ist frei."],
+    ["heading in French", "Voir ci-dessous.\n\nD\u00e9but du message r\u00e9exp\u00e9di\u00e9 :\n\nLa salle est libre."],
+    ["dashes in an unknown language", "Hei\n\n-------- V\u00e4litetty viesti --------\nThe room is free."],
+    ["dashes at one end", "Hei\n\n---- Videresendt melding\n\nThe room is free."],
+    ["headers of Outlook", "See this.\n\n________________________________\nFrom: Kim Park\nSent: Tuesday, March 3, 2026 10:15 AM\nTo: Alex\nSubject: Room\n\nThe room is free."],
+    ["headers with an address and a date", "See this.\n\nFrom: Kim <kim@example.com>\nDate: March 3, 2026\n\nThe room is free."],
+    ["headers in German", "Siehe unten.\n\nVon: Kim Park\nGesendet: Dienstag\nAn: Alex\nBetreff: Raum\n\nDer Raum ist frei."],
+    ["headers in Chinese", "\u4f60\u597d\n\n\u53d1\u4ef6\u4eba\uff1aKim\n\u4e3b\u9898\uff1aRoom\n\nThe room is free."],
+  ])("is not changed with another quote or forward in it: %s", async (_name, note) => {
+    // The rule for a draft without a quote finds all of these too.
+    const alone = forms(note).map((form) => ({ form: JSON.stringify(form), make: setDraft(form) }));
+    for (const { form, make } of [...drafts(note), ...alone]) {
+      const { fastmail, call, id } = await start(make);
+      const before = everything(fastmail);
+      expect(await call("update_draft", { draftId: id, body: "New text" }), form).toContain(`${id} was not changed`);
+      expect(everything(fastmail)).toEqual(before);
+    }
   });
 });
 

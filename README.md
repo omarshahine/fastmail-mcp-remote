@@ -247,8 +247,8 @@ The tool changes the text only if it is certain where your message ends and the 
 
 - Another mail app saved the draft, so the quote looks different.
 - It is a reply draft without a quote.
-- Your message has a second quote, a copied forward heading, or a line such as "On ... wrote:".
-- Your message, in a new draft or above a quote, has lines that look like a quote or forward: a line of dashes with text in it, a line that ends with ":" and then text or a list, or lines such as "Phone: ..." and "Email: ..." together with an address or a date.
+- Your message has a second quote, lines with ">", a forward heading (also a line of dashes with text, or "From: ..." and "Subject: ..." lines), or a line such as "On ... wrote:".
+- A new draft, or another draft without a quote, has lines that only look like a quote or forward: a line of dashes, a line that ends with ":" and then text or a list, or lines such as "Phone: ..." and "Email: ..." together with an address or a date. Above a recognized quote, such lines are fine and the quote stays.
 - A new draft has a subject such as "Fwd: ..." or "WG: ...".
 - The draft has only HTML and a quote, or it has several texts, for example around a picture.
 - Fastmail did not give the complete text.

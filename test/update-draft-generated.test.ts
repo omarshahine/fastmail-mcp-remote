@@ -25,15 +25,17 @@ const LOGO = { partId: "p", blobId: "B-logo", type: "image/png", name: "photo.pn
 const BODIES = ["both", "plain", "html"] as const;
 const BASES = ["none", "reply", "forward"] as const;
 const LEVELS = [0, 1, 2];
-/** [plain text, HTML, normal]. A normal text must not make the tool refuse. */
-const OWN: Record<string, [string, string, boolean]> = {
+/** [plain text, HTML, normal]. A normal text must not make the tool refuse. "note": only above a quote. */
+const OWN: Record<string, [string, string, boolean | "note"]> = {
   simple: ["OWN1 text\nOWN2 a < b & c", "<p>OWN1 text<br>OWN2 a &lt; b &amp; c</p>", true],
   "words like a heading": ["OWN1 On Monday Kim wrote to me.\nOWN2 I forwarded message 7.", "<p>OWN1 On Monday Kim wrote to me.</p><p>OWN2 I forwarded message 7.</p>", true],
   "pasted attribution": ["OWN1\n\nOn Jan 1, 2026, at 1:00 PM, OWN2 <a@example.com> wrote:\n\nOWN3", "<p>OWN1</p><p>On Jan 1, 2026, at 1:00 PM, OWN2 &lt;a@example.com&gt; wrote:</p><p>OWN3</p>", false],
   "pasted quote": ["OWN1\n\nOn Jan 1, 2026, at 1:00 PM, OWN2 <a@example.com> wrote:\n\n> OWN3\n\nOWN4", "<p>OWN1</p><p>On Jan 1, 2026, at 1:00 PM, OWN2 &lt;a@example.com&gt; wrote:</p><blockquote>OWN3</blockquote><p>OWN4</p>", false],
   "pasted forward": ["OWN1\n\n---------- Forwarded message ----------\nFrom: OWN2\n\nOWN3", "<p>OWN1</p><div>---------- Forwarded message ----------<br>\n<b>From:</b> OWN2<br>\n</div><br><div>OWN3</div>", false],
   "copied forward heading in the text": ["OWN1\n\n---------- Forwarded message ----------\nFrom: Sam Lee <sam@example.com>\n\nOWN2", "<p>OWN1</p><p>OWN2</p>", false],
-  "colon and list": ["OWN1:\n- OWN2", "<p>OWN1:</p><ul><li>OWN2</li></ul>", false],
+  "colon and list": ["OWN1:\n- OWN2", "<p>OWN1:</p><ul><li>OWN2</li></ul>", "note"],
+  "colon and address": ["OWN1:\n\nOWN2 Street 1\n10115 Berlin", "<p>OWN1:</p><p>OWN2 Street 1<br>10115 Berlin</p>", "note"],
+  "signature": ["OWN1\n\nOWN2\nPhone: 555 0100\nEmail: a@example.com", "<p>OWN1</p><div>OWN2<br>Phone: 555 0100<br>Email: a@example.com</div>", "note"],
   "own quote only in the HTML": ["OWN1\nOWN2", "<p>OWN1</p><blockquote>OWN2</blockquote>", false],
   "own quote lines": ["OWN1\n> OWN2\nOWN3", "<p>OWN1</p><blockquote>OWN2</blockquote><p>OWN3</p>", false],
 };
@@ -123,7 +125,7 @@ describe("update_draft, generated drafts", () => {
           expect([...fastmail.emails], name).toEqual(before);
           // Normal drafts with a quote of this server are not refused. A quote needs its plain text.
           const known = base === "none" || (body !== "html" && !(body === "plain" && base === "forward" && level > 0));
-          const normal = known && normalOwn && ["", "reply header gone", "CRLF", "mixed line ends"].includes(fault) && !("replyToEmailId" in args && base !== "none");
+          const normal = known && (normalOwn === true || (normalOwn === "note" && base !== "none")) && ["", "reply header gone", "CRLF", "mixed line ends"].includes(fault) && !("replyToEmailId" in args && base !== "none");
           expect(normal, `${name} ${answer}`).toBe(false);
           fastmail.emails.delete("D-old");
           continue;
@@ -165,7 +167,7 @@ describe("update_draft, generated drafts", () => {
           expect(words(`${shown}${draft.text}${draft.html}`, kind), name).toEqual(words(Object.values(values).map((part) => part.value).join(), kind));
         }
         // Another quote above the kept one is never replaced.
-        if (preserved && base !== "none") expect(body === "plain" && own === "own quote only in the HTML" ? "" : own, name).not.toMatch(/pasted|copied|own quote|colon/);
+        if (preserved && base !== "none") expect(body === "plain" && own === "own quote only in the HTML" ? "" : own, name).not.toMatch(/pasted|copied|own quote/);
         // No text that the caller replaced is still there.
         expect(words(`${draft.text}${draft.html}`, "OWN"), name).toEqual([]);
         if (preserved) {

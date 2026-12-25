@@ -56,6 +56,40 @@ function looksForwarded(text: string): boolean {
   });
 }
 
+/** The headings of a forward that are known here, without dashes. */
+const FORWARD_HEADING = new RegExp(`^[*_]{0,2}(?:${[
+  "(?:begin )?forwarded message", "original message", "(?:anfang der )?weitergeleiteten? nachricht", "urspr\u00fcngliche nachricht",
+  "(?:d\u00e9but du )?message (?:transf\u00e9r\u00e9|r\u00e9exp\u00e9di\u00e9|d'origine)", "(?:inicio del )?mensaje (?:reenviado|original)",
+  "(?:in\u00edcio da )?mensagem (?:reencaminhada|encaminhada|original)", "(?:inizio )?messaggio (?:inoltrato|originale)",
+  "(?:begin )?doorgestuurd bericht", "oorspronkelijk bericht", "videresendt? (?:melding|meddelelse)", "vidarebefordrat meddelande",
+].join("|")})[*_]{0,2}\\s?[:\uff1a][*_]{0,2}$`, "iu");
+/** "Am 03.03.2026 schrieb Sam Lee:", with a number for the date or an address, as other programs write it. */
+const FOREIGN_ATTRIBUTION = [/[:\uff1a]$/, /\d|\S@\S/, /(?<!\p{L})(?:schrieb|a \u00e9crit|escribi\u00f3|escreveu|ha scritto|schreef|skrev|napisa\u0142\(?a?\)?)(?!\p{L})/iu];
+const DASHED_HEADING = /^[-\u2013\u2014_]{4,}\s*[^\s\u2013\u2014_=-]/;
+/** The names of header lines in the languages of SUBJECT_PREFIX. */
+const label = (names: string) => new RegExp(`^[*_]{0,2}(?:${names})[*_]{0,2}\\s?[:\uff1a]`, "iu");
+const SENDER_LINE = label("from|von|de|da|van|fra|fr\u00e5n|od|kimden|l\u00e4hett\u00e4j\u00e4|odes\u00edlatel|\u043e\u0442|\u53d1\u4ef6\u4eba|\u5bc4\u4ef6\u8005|\u5dee\u51fa\u4eba");
+const SUBJECT_LINE = label("subject|betreff|objet|asunto|assunto|oggetto|onderwerp|emne|\u00e4mne|aihe|temat|p\u0159edm\u011bt|konu|\u0442\u0435\u043c\u0430|\u4e3b\u9898|\u4e3b\u65e8|\u4ef6\u540d");
+const DATE_LINE = label("date|sent|datum|gesendet|envoy\u00e9|fecha|enviado(?: el)?|data|enviada(?: em)?|inviato|verzonden|dato|sendt|skickat|p\u00e4iv\u00e4m\u00e4\u00e4r\u00e4|l\u00e4hetetty|wys\u0142ano|odesl\u00e1no|tarih|\u0434\u0430\u0442\u0430|\u65e5\u671f|\u53d1\u9001\u65f6\u95f4|\u65e5\u6642|\u65e5\u4ed8");
+
+/**
+ * Only the signs that a normal note does not have. "Please bring:" with a list, an address
+ * below "My address:" or a signature with "Phone:" and "Email:" is no sign here.
+ */
+function hasForwardHeading(text: string): boolean {
+  let block = { sender: false, address: false, subject: false, date: false };
+  for (const value of text.split(/\r\n|\n|\r/).map((line) => line.trim()).filter(Boolean)) {
+    if (DASHED_HEADING.test(value) || FORWARD_HEADING.test(value) || FOREIGN_ATTRIBUTION.every((pattern) => pattern.test(value))) return true;
+    if (!HEADER_LINE.test(value)) { block = { sender: false, address: false, subject: false, date: false }; continue; }
+    // "From: 10:00" is the time of a meeting, and "From: Berlin" with a date is a trip.
+    if (SENDER_LINE.test(value) && !/^[^:\uff1a]*[:\uff1a][*_\s]*\d/.test(value)) { block.sender = true; block.address ||= /\S@\S/.test(value); }
+    block.subject ||= SUBJECT_LINE.test(value);
+    block.date ||= DATE_LINE.test(value);
+    if (block.sender && (block.subject || (block.address && block.date))) return true;
+  }
+  return false;
+}
+
 const PLAIN_WRAPPER = /<div style="white-space: pre-wrap;">/g;
 const FORMATTING = /<(a|b|strong|i|em|u|s|del|h[1-6]|ul|ol|table|blockquote|pre|code|img|hr)\b/i;
 const OWN_STYLES = /<(font|style)\b|\s(style|bgcolor|color)=/i;
@@ -410,11 +444,17 @@ export type Quote =
 /**
  * true: this part of a draft, in both bodies, has a sign of a quote or a forward. An edit
  * replaces only a part without one, before a quote of this server or in a draft without it.
+ *
+ * "strict", for a draft without a quote: also a form that a normal text can have. The caller
+ * can go on with `excludeQuote`. "strong", for the note above a quote: `excludeQuote` would
+ * remove the quote, so only signs that a normal note does not have. The answer returns the
+ * complete old note, for a case that these miss.
  */
-function hasQuoteSigns(text: string, html: string): boolean {
+function hasQuoteSigns(text: string, html: string, mode: "strict" | "strong"): boolean {
+  const inForm = (value: string) => hasForwardHeading(value) || (mode === "strict" && looksForwarded(value));
   const shown = readHtml(html);
   return !shown || QUOTE_SIGNS.test(html)
-    || [text, shown.text].some((value) => QUOTE_SIGNS.test(value) || textBoundaries(value).length > 0 || looksForwarded(value));
+    || [text, shown.text].some((value) => QUOTE_SIGNS.test(value) || textBoundaries(value).length > 0 || inForm(value));
 }
 
 export function findQuote(draft: any, body: DraftBody = readDraftBody(draft)): Quote {
@@ -423,9 +463,9 @@ export function findQuote(draft: any, body: DraftBody = readDraftBody(draft)): Q
   const text = body.text ?? "";
   const html = body.html ?? "";
   const quote = text ? matchQuote(text, html) : null;
-  if (quote) return hasQuoteSigns(quote.messageText, quote.message) ? { kind: "unclear", reason: "quote" } : quote;
+  if (quote) return hasQuoteSigns(quote.messageText, quote.message, "strong") ? { kind: "unclear", reason: "quote" } : quote;
 
-  const signs = draft.inReplyTo?.length > 0 || draft.references?.length > 0 || SUBJECT_PREFIX.test(draft.subject ?? "") || hasQuoteSigns(text, html);
+  const signs = draft.inReplyTo?.length > 0 || draft.references?.length > 0 || SUBJECT_PREFIX.test(draft.subject ?? "") || hasQuoteSigns(text, html, "strict");
   return signs ? { kind: "unclear", reason: "quote" } : { kind: "none" };
 }
 
