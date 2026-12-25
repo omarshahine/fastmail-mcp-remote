@@ -255,9 +255,9 @@ The tool changes the text only if it is certain where your message ends and the 
 
 Then edit the draft in Fastmail. If the complete old text can go, pass the complete new text with `excludeQuote: true` (not for the last case).
 
-The rules can miss a quote in a form that nobody thought of. So after each change of the text, the answer has the complete old text that was replaced, marked as data, and it can be put back. A connection that cannot read mail does not get this text. In Code Mode, a draft with a very long old text is not changed, because the answer would be cut.
+The rules can miss a quote in a form that nobody thought of. So after each change of the text, the answer has the old text that was replaced, marked as data, and it can be put back. It has all text that the draft showed, but not the formatting, link addresses and pictures. If the plain text and the HTML of the draft are not the same, it has both. A connection that cannot read mail does not get this text. In Code Mode, a draft is not changed if the answer with its old text would be too long.
 
-To only add files, leave out `body`: the message stays as it is. If the draft has a picture that is not part of its HTML, or several texts, add the file in Fastmail.
+To only add files, leave out `body`: the message stays as it is. If the draft has a picture that no `<img>` of its HTML displays, or several texts, add the file in Fastmail.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -289,7 +289,7 @@ The `forward_email` tool forwards a message the way a mail client does. Don't re
 | `cc` / `bcc` | string[] | optional | Additional recipients |
 | `body` / `htmlBody` / `markdownBody` | string | optional | Your note above the forwarded message |
 | `from` | string | optional | Sender identity |
-| `includeAttachments` | boolean | `true` | Forward the original's file attachments (only pictures that the text displays are kept) |
+| `includeAttachments` | boolean | `true` | Forward the original's file attachments (pictures in the text are kept: those marked inline, and those that an `<img>` displays) |
 | `sendImmediately` | boolean | `false` | Send (through the approval flow) vs create draft |
 
 **What it handles automatically:**

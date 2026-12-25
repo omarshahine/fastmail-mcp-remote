@@ -229,6 +229,13 @@ const STATES: Record<string, (fastmail: FakeFastmail, call: Call) => string | Pr
     fastmail.emails.get("D203")!.parts = { textBody: [{ partId: "text", type: "text/plain" }, LOGO], htmlBody: [{ partId: "html", type: "text/html" }, LOGO], attachments: [] };
     return "D203";
   },
+  "picture without a place, only linked": (fastmail) => {
+    const draft = fastmail.emails.get("D203")!;
+    draft.html += '<p><a href="cid:photo">photo</a></p>';
+    const photo = { ...LOGO, cid: "photo" };
+    draft.parts = { textBody: [{ partId: "text", type: "text/plain" }, photo], htmlBody: [{ partId: "html", type: "text/html" }, photo], attachments: [] };
+    return "D203";
+  },
   "special characters in the sender name": async (fastmail, call) => {
     fastmail.emails.get("M101")!.from = [{ name: 'Sam "R&D" <Lee> O\'Neil &amp; Co', email: "sam@example.com" }];
     return draftId(await call("reply_to_email", { emailId: "M101", body: "Old note" }));
@@ -323,6 +330,7 @@ const TABLE: Record<string, string[]> = {
   "forward, signature with Phone and Email": ["keep",    "keep",    "same",    "keep",    "drop:p",  "refuse",  "refuse"],
   "text and picture without cid":            ["all:m",   "all:m",   "refuse",  "all:m",   "all:m",   "add:m",   "add:m"],
   "HTML and picture without cid":            ["all:fm",  "all:m",   "refuse",  "all:fm",  "all:fm",  "add:fm",  "add:fm"],
+  "picture without a place, only linked":    ["all:fpm", "all:pm",  "refuse",  "all:fpm", "all:fpm", "add:fpm", "add:fpm"],
   "special characters in the sender name":   ["keep",    "keep",    "same",    "keep",    "drop",    "refuse",  "keep"],
   "special characters, before this change":  ["keep",    "keep",    "same",    "keep",    "drop",    "refuse",  "keep"],
   "forward, special characters":             ["keep",    "keep",    "same",    "keep",    "drop",    "refuse",  "refuse"],
@@ -346,7 +354,7 @@ const everything = (fastmail: FakeFastmail) => structuredClone([...fastmail.emai
 /** Text from the first line of a quote or forward to the end. */
 const quoteOf = (text = "") => text.slice(text.search(/\r?\n\r?\n(On [^\n]* wrote:|-{10} Forwarded message)/));
 function htmlQuoteOf(html = ""): string { return html.slice(html.search(/\n<br><br>\n<div/)); }
-const WARNINGS: Record<string, string> = { f: "the old message had formatting", s: "styles of its own", p: "no longer in the text", m: "stood between or after the text" };
+const WARNINGS: Record<string, string> = { f: "the old message had formatting", s: "styles of its own, such as colors or fonts. Markdown does not bring them back", p: "no longer in the text", m: "stood outside the text" };
 
 describe("update_draft, for each state of the draft", () => {
   it("the table has each state", () => expect(Object.keys(TABLE)).toEqual(Object.keys(STATES)));
@@ -386,7 +394,7 @@ describe("update_draft, for each state of the draft", () => {
       const body = `${draft.text}\n${draft.html}`;
       if (what === "same") {
         expect([draft.text ?? "", draft.html]).toEqual([old.text ?? "", old.html]);
-        expect(answer).toContain("The message is the same as before");
+        expect(answer).toContain("The text and the HTML of the message are the same as before");
       } else {
         expect(draft.text!.startsWith("New text")).toBe(true);
         expect(draft.html).toContain(input === "Markdown" ? "New <strong>text</strong>" : "New text");
@@ -565,6 +573,27 @@ Sam</div>
       expect(await call("update_draft", { draftId: "D201", ...args })).toMatch(text);
       expect(everything(fastmail)).toEqual(before);
     }
+  });
+
+  it.each([
+    ["a link", '<a href="cid:photo">photo</a>', false],
+    ["CSS", '<div style="background: url(cid:photo)">x</div>', false],
+    ["a style element", "<style>p { background: url(cid:photo) }</style>", false],
+    ["text", "See cid:photo here", false],
+    ["a comment", '<!-- <img src="cid:photo"> -->', false],
+    ["a template", '<template><img src="cid:photo"></template>', false],
+    ["an img", '<img src="cid:photo">', true],
+  ])("only a file, and a picture without a place that the HTML has in %s", async (_name, html, changed) => {
+    const { fastmail, call } = await start((fake) => {
+      const photo = { ...LOGO, cid: "photo" };
+      Object.assign(fake.emails.get("D203")!, { html: `<p>Hi</p>${html}`, parts: { textBody: [{ partId: "text", type: "text/plain" }, photo], htmlBody: [{ partId: "html", type: "text/html" }, photo], attachments: [] } });
+      return "D203";
+    });
+    const before = everything(fastmail);
+    const answer = await call("update_draft", { draftId: "D203", attachments: [FILE] });
+    expect(answer.includes("was not changed")).toBe(!changed);
+    if (!changed) expect(everything(fastmail)).toEqual(before);
+    else expect(fastmail.emails.get(draftId(answer))!.html).toBe(`<p>Hi</p>${html}`);
   });
 
   it("does not copy a message that Fastmail gave only in part", async () => {
@@ -815,7 +844,7 @@ describe("a source with several texts", () => {
     const { fastmail, call } = await start(several());
     const answer = await call("forward_email", { ...calls[2][1], includeAttachments: false });
     expect(fastmail.emails.get(draftId(answer))!.attachments).toEqual([]);
-    expect(answer).toContain("Warning: 1 picture(s) or other media");
+    expect(answer).toContain("Warning: 1 picture(s) or other file(s) that stand in the original message");
     expect(await call("forward_email", calls[2][1])).not.toContain("Warning");
   });
 
@@ -831,14 +860,24 @@ describe("a source with several texts", () => {
     "a script": '<script>x = \'<img src="cid:FILE">\'</script>',
     "a comment in a style": '<div style="color: red /* url(cid:FILE) */">x</div><style>/* p { background: url(cid:FILE) } */</style>',
     "a template": '<template><img src="cid:FILE"></template>',
+    "a template with a wrong end tag": '<div><template></div><img src="cid:FILE"></template>',
+    "a part for browsers without scripts": '<noscript><img src="cid:FILE"></noscript>',
+    "a rule that nothing uses": "<style>.nobody { background: url(cid:FILE) }</style>",
+    "a style element": "<style>td { background: #fff url('cid:FILE') no-repeat }</style><table><tr><td>x</td></tr></table>",
+    "a style": '<div style="background-image: url(&quot;cid:FILE&quot;)">x</div>',
+    "a background": '<table background="cid:FILE"><tr><td>x</td></tr></table>',
   }))("a forward without files has no file that is only named in %s", async (_name, html) => {
-    for (const part of [{ type: "application/pdf", name: "plan.pdf" }, { type: "image/png", name: "photo.png" }]) for (const disposition of ["attachment", "inline"]) {
+    // A picture marked inline stays, as before this change.
+    for (const [part, disposition, kept] of [[{ type: "application/pdf", name: "plan.pdf" }, "attachment", 0], [{ type: "application/pdf", name: "plan.pdf" }, "inline", 0],
+      [{ type: "image/png", name: "photo.png" }, "attachment", 0], [{ type: "image/png", name: "photo.png" }, null, 0], [{ type: "image/png", name: "photo.png" }, "inline", 1]] as const) {
       const { fastmail, call } = await start((fake) => {
         Object.assign(fake.emails.get("M102")!, { html: `<p>Hi</p>${html}`, attachments: [{ ...LOGO, ...part, cid: "FILE", disposition }] });
         return "D202";
       });
-      const id = draftId(await call("forward_email", { emailId: "M102", to: ["kim@example.com"], includeAttachments: false }));
-      expect(fastmail.emails.get(id)!.attachments, `${part.type} ${disposition}`).toEqual([]);
+      const answer = await call("forward_email", { emailId: "M102", to: ["kim@example.com"], includeAttachments: false });
+      expect(fastmail.emails.get(draftId(answer))!.attachments, `${part.type} ${disposition}`).toHaveLength(kept);
+      // "cid:FIL" and "cid:FILE2" name another file.
+      expect(answer.includes("Warning: 1 picture(s) or other file(s)"), `${part.type} ${disposition}`).toBe(kept === 0 && !/er name/.test(_name));
     }
   });
 
@@ -846,9 +885,7 @@ describe("a source with several texts", () => {
     "img": '<IMG alt="a > b" SRC = "CID:FILE">',
     "img without quotes": "<img src=cid:FILE>",
     "img, encoded name": '<img src="cid:F%49LE">',
-    "style": '<div style="background-image: url(&quot;cid:FILE&quot;)">x</div>',
-    "style element": "<style>td { background: #fff url('cid:FILE') no-repeat }</style><table><tr><td>x</td></tr></table>",
-    "background": '<table background="cid:FILE"><tr><td>x</td></tr></table>',
+    "after a template": '<template><b></template><noscript>x</noscript><img src="cid:FILE">',
   }))("a forward without files keeps a displayed picture, and never another file: %s", async (_name, html) => {
     for (const [type, kept] of [["image/png", 1], ["application/pdf", 0], ["text/html", 0]] as const) {
       const { fastmail, call } = await start((fake) => {
@@ -896,12 +933,27 @@ describe("the old text in the answer", () => {
   const cases: [string, (typeof STATES)[string], Record<string, unknown>, string[]][] = [
     ["a new draft", STATES["plain text"], {}, ["Hi Kim,\n\nHere is the report.\n\nAlex"]],
     ["a new draft, with excludeQuote", STATES["plain text"], { excludeQuote: true }, ["Hi Kim,\n\nHere is the report.\n\nAlex"]],
-    ["the part before a quote", STATES.reply, {}, ["Hi Sam,\n\nTuesday is good.\n\nAlex"]],
+    ["the part before a quote", STATES.reply, {}, ["Hi Sam,\n\nTuesday is good.\n\nAlex", "Hi Sam,\nTuesday is good.\nAlex"]],
     ["a reply with its quote", STATES["reply, plain text only"], { excludeQuote: true }, ["Hi Sam,\n\nTuesday is good.\n\nAlex\n\nOn Mar 3, 2026, at 10:15 AM, Sam Lee <sam@example.com> wrote:\n\n> Hi Alex,\n> \n> Does Tuesday at 3 pm work for you?\n> \n> Sam"]],
     ["the note of a forward", STATES["forward with files"], {}, ["Old note"]],
     ["a draft with several texts", STATES["two texts around a picture"], { excludeQuote: true }, ["Before", "After"]],
     ["only HTML", setDraft({ text: undefined, html: "<p>One &amp; <b>two</b></p><ul><li>three</li></ul>" }), {}, ["One & two\n- three"]],
     ["HTML with more than the text", setDraft({ text: "One", html: "<p>One</p><p>Only here</p>" }), {}, ["One", "One\nOnly here"]],
+    ["another amount in the HTML", setDraft({ text: "Total: 1000", html: "<p>Total: 10.00</p>" }), {}, ["Total: 1000", "Total: 10.00"]],
+    ["other white space in the HTML", setDraft({ text: "Code: 12 34", html: "<p>Code: 1 234</p>" }), {}, ["Code: 12 34", "Code: 1 234"]],
+    ["a no-break space in the HTML", setDraft({ text: "Code: 1 2", html: "<p>Code: 1&nbsp;2</p>" }), {}, ["Code: 1 2", "Code: 1\u00a02"]],
+    ["another amount above a quote", (fake) => {
+      const draft = fake.emails.get("D201")!;
+      draft.text = draft.text!.replace("Tuesday is good.", "Total: 1000");
+      draft.html = draft.html!.replace(/<strong>Tuesday[^]*?<\/p>/, "Total: 10.00</p>");
+      return "D201";
+    }, {}, ["Hi Sam,\n\nTotal: 1000\n\nAlex", "Hi Sam,\nTotal: 10.00\nAlex"]],
+    ["the same text with other line ends", setDraft({ text: "One  \r\nTwo\r\n", html: "<div>One</div><div>Two </div>" }), {}, ["One  \r\nTwo\r\n"]],
+    ["two parts with the same text", (fake) => {
+      const list = [{ partId: "a", type: "text/plain" }, { partId: "b", type: "text/plain" }];
+      fake.emails.get("D202")!.parts = { textBody: list, htmlBody: list, attachments: [], bodyValues: { a: { value: "One" }, b: { value: "One" } } };
+      return "D202";
+    }, { excludeQuote: true }, ["One", "One"]],
     ["broken HTML", setDraft({ text: "One", html: "<p>One</p><!-- <p>Only here</p>" }), { excludeQuote: true }, ["One", "<p>One</p><!-- <p>Only here</p>"]],
     ["a forward in a form that nobody knows", setDraft({ text: "Hei\n\n~~ Sam sent this ~~\nThe code is 4711" }), {}, ["Hei\n\n~~ Sam sent this ~~\nThe code is 4711"]],
     ["a very long text", setDraft({ text: LONG }), {}, [LONG]],
@@ -943,7 +995,7 @@ describe("the old text in the answer", () => {
   });
 
   it("in Code Mode, which cuts long results, a draft with a long text is not changed", async () => {
-    for (const [length, changed] of [[9_000, true], [11_000, false]] as const) {
+    for (const [length, changed] of [[9_000, true], [15_000, false]] as const) {
       const fastmail = new FakeFastmail();
       fastmail.emails.get("D202")!.text = "\n".repeat(length / 2).replace(/\n/g, "a\n");
       const worker = await makeWorker({ fastmail });
@@ -956,6 +1008,29 @@ describe("the old text in the answer", () => {
       expect(answer.includes("(End of the old text.)")).toBe(changed);
       expect(answer.includes("D202 was not changed")).toBe(!changed);
       expect(fastmail.emails.has("D202")).toBe(!changed);
+    }
+  });
+
+  it("in Code Mode, the complete answer is measured, with the marks and the encoding", async () => {
+    // Script results: the answer alone, and in an object, as JSON.
+    for (const [count, text, changed] of [[20, "Part", true], [400, "Part", false], [3, "\n".repeat(900), true], [3, `a${"\n".repeat(4_500)}b`, false], [2, '"'.repeat(4_400), true], [2, '"'.repeat(5_000), false]] as const) {
+      const fastmail = new FakeFastmail();
+      const list = Array.from({ length: count }, (_, i) => ({ partId: `p${i}`, type: "text/plain" }));
+      fastmail.emails.get("D202")!.parts = { textBody: list, htmlBody: list, attachments: [], bodyValues: Object.fromEntries(list.map(({ partId }) => [partId, { value: `${partId} ${text}` }])) };
+      const worker = await makeWorker({ fastmail });
+      const { access_token } = await connect(worker, ["write"]);
+      execute.mockImplementation(async (_code: string, bindings: any) => ({
+        result: { answer: await bindings[0].fns.request({ method: "POST", path: "/tools/update_draft", body: { draftId: "D202", body: "New text", excludeQuote: true } }) },
+      }));
+      const shown = (await readRpc(await rpc(worker, access_token, "tools/call", { name: "execute", arguments: { code: "async () => 1" } }, { path: "/mcp/code" }))).result.content[0].text;
+      const name = `${count} x ${JSON.stringify(text.slice(0, 5))}`;
+      expect(shown, name).not.toContain("TRUNCATED");
+      expect(shown.length, name).toBeLessThan(24_000);
+      expect(shown.includes("D202 was not changed"), name).toBe(!changed);
+      expect(fastmail.emails.has("D202"), name).toBe(!changed);
+      if (!changed) continue;
+      expect(shown).toContain("(End of the old text.)");
+      for (const { partId } of list) expect(shown).toContain(`${partId} `);
     }
   });
 

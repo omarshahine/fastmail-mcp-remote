@@ -152,14 +152,11 @@ function cidNames(cid: string): string[] {
 }
 
 /** All names after "cid:" in the HTML, also in links and text. */
-function namedPictures(html: string): Set<string> {
-  return new Set([...html.matchAll(/\bcid:([^"'\s>)]+)/gi)].flatMap(([, cid]) => cidNames(decodeHtml(cid))));
+export function namedPictures(html: string): Set<string> {
+  return new Set([...decodeHtml(html).matchAll(/\bcid:([^"'\s>)]+)/gi)].flatMap(([, cid]) => cidNames(cid)));
 }
 
-/**
- * The names that the HTML uses to display a picture: the source of an `img`, a
- * background, or an address in CSS. Not a link, a comment or text.
- */
+/** The names of the pictures that an `<img src="cid:...">` in the shown HTML displays. */
 export function displayedPictures(html: string): Set<string> {
   const found = new Set<string>();
   readHtml(html, found);
@@ -173,10 +170,6 @@ function attributesOf(tag: string): Map<string, string> {
     if (!found.has(name.toLowerCase())) found.set(name.toLowerCase(), decodeHtml((value ?? "").replace(/^(["'])([^]*)\1$/, "$2")).trim());
   }
   return found;
-}
-
-function cssAddresses(css: string): string[] {
-  return [...css.replace(/\/\*[^]*?(?:\*\/|$)/g, "").matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"'()]+))\s*\)/gi)].map((match) => match[1] ?? match[2] ?? match[3]);
 }
 
 /** true: Fastmail gave the full text of this part. */
@@ -220,7 +213,7 @@ export interface DraftBody {
   readable: boolean;
   /** At most one plain text and one HTML part, each as an alternative of the other. */
   single: boolean;
-  /** Pictures and other media that stand in the message by themselves, and not in the HTML. */
+  /** Pictures and other media that stand in the message by themselves, and that no `<img>` of the HTML displays. */
   looseMedia: number;
 }
 
@@ -230,7 +223,7 @@ export function readDraftBody(draft: any): DraftBody {
   const find = (type: string) => texts.flat().find((part) => isType(part, type));
   const read = (part: any): string | undefined => part && draft.bodyValues?.[part.partId]?.value;
   const html = read(find("text/html"));
-  const shown = namedPictures(html ?? "");
+  const shown = displayedPictures(html ?? "");
   const partIds = (type: string) => new Set(texts.flat().filter((part) => isType(part, type)).map((part) => part.partId));
   const media = new Map(lists.flat().filter(isMedia).map((part) => [part.partId ?? part.blobId, part]));
   return {
@@ -310,7 +303,7 @@ interface HtmlBoundary extends Boundary {
  * Reads the HTML one time. `boundaries`: the places that have the structure that this
  * server writes; attribute order, quotes and white space may differ. `text`: the lines
  * that the HTML shows, with "> " before each line in a blockquote, as in plain text.
- * `pictures` gets the names of the pictures that it displays. null: the HTML is broken.
+ * `pictures` gets the names of the pictures that an `<img>` displays. null: the HTML is broken.
  */
 function readHtml(html: string, pictures = new Set<string>()): { boundaries: HtmlBoundary[]; text: string } | null {
   const found: HtmlBoundary[] = [];
@@ -327,10 +320,8 @@ function readHtml(html: string, pictures = new Set<string>()): { boundaries: Htm
     });
   };
   const count = new Map<string, number>();
-  const display = (addresses: (string | undefined)[]) => {
-    if (count.get("template")) return;
-    for (const address of addresses) if (/^cid:/i.test(address ?? "")) for (const name of cidNames(address!.slice(4))) pictures.add(name);
-  };
+  // Only their own end tag closes these, and a browser may show nothing of them.
+  const hidden = { template: 0, noscript: 0 };
   let bodyStart = 0;
   let shownTo = 0;
   let at = 0;
@@ -357,6 +348,7 @@ function readHtml(html: string, pictures = new Set<string>()): { boundaries: Htm
     else if (BLOCK.has(name)) newLine();
     else if (name === "td" || name === "th") show(" ");
     const tag = html.slice(at, end);
+    if (name === "template" || name === "noscript") hidden[name] = Math.max(0, hidden[name] + (tag[1] === "/" ? -1 : 1));
     if (tag[1] === "/") {
       // Close all that is open in it. A tag that closes nothing is ignored, as browsers do.
       if (count.get(name)) for (let last; last !== name;) {
@@ -370,14 +362,13 @@ function readHtml(html: string, pictures = new Set<string>()): { boundaries: Htm
         if (boundary) found.push({ ...boundary, bodyStart, top: open.every((element) => element === "html" || element === "body") });
       }
       if (name === "html" || name === "body") bodyStart = end;
-      if (/cid:/i.test(decodeHtml(tag))) {
-        const attributes = attributesOf(tag);
-        display([name === "img" ? attributes.get("src") : undefined, attributes.get("background"), ...cssAddresses(attributes.get("style") ?? "")]);
+      if (name === "img" && !hidden.template && !hidden.noscript) {
+        const source = attributesOf(tag).get("src") ?? "";
+        if (/^cid:/i.test(source)) for (const cid of cidNames(source.slice(4))) pictures.add(cid);
       }
       if (RAW.has(name)) {
         const close = matchAt(new RegExp(`</${name}\\b`, "gi"), html, end);
         if (!close) return null;
-        if (name === "style") display(cssAddresses(html.slice(end, close.index)));
         // These show their text.
         if (name === "xmp" || name === "textarea") { pre.push(open.length); show(html.slice(end, close.index)); pre.pop(); }
         shownTo = at = close.index;
@@ -497,21 +488,27 @@ function textQuoteAsHtml({ kind, names }: Boundary, rest: string): string {
   return forwardBlock(headers, "", plainDiv(rest)).html;
 }
 
+/** Only line ends, and white space before them, may differ. */
+const sameText = (a: string, b: string) => {
+  const lines = (value: string) => value.split(/\r\n|\n|\r/).map((line) => line.trimEnd()).join("\n").trimEnd();
+  return lines(a) === lines(b);
+};
+
 /**
  * The complete text that an edit replaces, so that the caller can put it back when the
- * rules above miss something. A text is there two times only if the HTML has other words
- * than the plain text.
+ * rules above miss something: the plain text and the text that the HTML shows. One of
+ * the two is enough only if both are the same.
  */
 export function replacedTexts(draft: any, keptQuote: Quote | null): string[] {
-  const visible = (html: string) => readHtml(html)?.text ?? html;
-  const all = keptQuote && "message" in keptQuote ? [keptQuote.messageText, visible(keptQuote.message)]
-    : [...new Map([...(draft.textBody ?? []), ...(draft.htmlBody ?? [])].filter((part) => !isMedia(part)).map((part) => [part.partId, part])).values()]
-      .map((part) => { const value = draft.bodyValues?.[part.partId]?.value ?? ""; return isType(part, "text/html") ? visible(value) : value; });
-  const seen = new Set([""]);
-  return all.map((text) => text.replace(/^(?:[ \t]*[\r\n])+/, "").trimEnd()).filter((text) => {
-    const words = text.replace(/[^\p{L}\p{N}]+/gu, "") || text;
-    return !seen.has(words) && seen.add(words);
-  });
+  // As a number, a no-break space is not taken for a normal one.
+  const visible = (html: string) => (readHtml(html.replace(/\u00a0|&nbsp;/gi, "&#160;"))?.text ?? html).trimEnd();
+  const parts = [...new Map([...(draft.textBody ?? []), ...(draft.htmlBody ?? [])].filter((part) => !isMedia(part)).map((part) => [part.partId, part])).values()];
+  const value = (part: any): string => draft.bodyValues?.[part.partId]?.value ?? "";
+  const kept = keptQuote && "message" in keptQuote;
+  const plain = kept ? [keptQuote.messageText] : parts.filter((part) => !isType(part, "text/html")).map(value);
+  const html = kept ? [visible(keptQuote.message)] : parts.filter((part) => isType(part, "text/html")).map((part) => visible(value(part)));
+  const all = plain.length === 1 && html.length === 1 && sameText(plain[0], html[0]) ? plain : [...plain, ...html];
+  return all.filter((text) => text.trim());
 }
 
 /** What the new message no longer has. `rich` is the new formatted message, if there is one. */
@@ -523,13 +520,14 @@ export function editWarnings(options: { body: DraftBody; quote: Quote; newHtml: 
   if (rich === null && (FORMATTING.test(oldMessage) || OWN_STYLES.test(oldMessage))) {
     warnings.push("Warning: the old message had formatting, and the new one has none. Pass markdownBody or htmlBody to have it again.");
   } else if (rich === "markdown" && OWN_STYLES.test(oldMessage)) {
-    warnings.push("Warning: the old message had styles of its own, such as colors or fonts. The new one does not have them.");
+    warnings.push("Warning: the old message had styles of its own, such as colors or fonts. Markdown does not bring them back.");
   }
   const kept = namedPictures(newHtml);
-  const lost = [...namedPictures(html)].filter((cid) => !kept.has(cid)).length;
-  if (lost > 0) warnings.push(`Warning: ${lost} picture(s) of the old text are no longer in the text. They are still attached to the draft.`);
+  if ([...namedPictures(html)].some((cid) => !kept.has(cid))) {
+    warnings.push("Warning: pictures or files that the old HTML named are no longer in the text. Those that the draft had are still attached to it.");
+  }
   if (body.looseMedia > 0) {
-    warnings.push(`Warning: ${body.looseMedia} picture(s) or other media stood between or after the text. They are still attached to the draft, but their place in the message can be different.`);
+    warnings.push(`Warning: ${body.looseMedia} picture(s) or other media stood outside the text. They are still attached to the draft, but their place in the message can be different.`);
   }
   return warnings;
 }
