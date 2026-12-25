@@ -37,9 +37,11 @@ All filters, limits and how to get more results: [references/search-filters.md](
 
 1. Call `get_inbox_updates` without a token. Keep the `queryState` from the answer.
 2. Next time pass it as `sinceQueryState`. `added` has the new emails, and `removed` has the IDs that left the inbox.
-3. Keep the new `queryState` each time.
+3. Look at `isFullQuery` and `total`, and then keep the new `queryState`.
 
-- If `isFullQuery` is `true`, the token was too old or missing. Then `added` is the current list and not only new mail.
+- **If `isFullQuery` is `true`, the token was missing or too old.** Then `added` has the newest emails in the folder, old and new. Tell the user that you cannot see exactly what is new. Compare with the IDs or the time of the last check, if you have them.
+- **In that case, compare the number of emails in `added` with `total`.** If `total` is higher, emails are missing in the answer, and later calls do not report them. Get the rest before you keep the new `queryState`, or tell the user that the list is not complete.
+- To get the rest, use `advanced_search` with the `mailboxId`, as in "More than 100 results" in the reference.
 - A change of read or flagged is not reported.
 
 ## Examples

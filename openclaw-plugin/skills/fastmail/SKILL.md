@@ -86,10 +86,11 @@ The `fastmail` CLI must be installed and authenticated before using these tools.
 <!-- shared:edit-draft built from skills/shared/edit-draft.md, do not edit here -->
 - **`fastmail_update_draft` replaces the whole message, and the draft ID changes.** Use the new ID from the answer for each later step.
 - **Read the draft first,** and pass the complete new message with only your change in it.
-- **Leave out the quoted original and the forwarded message.** They are added again, and the answer says `Quoted original preserved` or `Forwarded message preserved`. If a reply or forward draft gets no such line, the old text is lost: tell the user.
-- **`excludeQuote: true` removes the quote.** Use it again on each edit of a reply that has no quote, or the quote comes back.
-- **Pass the text in `markdownBody` too,** or the draft loses its formatting.
-- **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, a draft with colors, fonts or pictures in the text (`fastmail_get_email` with `format: "html"` shows them), and a forward draft that was not made with these tools. Do not make a new draft in its place.
+- **Leave out the quoted original and the forwarded message.** The one in the draft stays as it is, also when the user made it shorter. The answer says `Quoted original preserved` or `Forwarded message preserved`.
+- **If the answer says `was not changed`,** the message and the quote cannot be separated safely, for example after a change in Fastmail. The old draft is still there. The user makes the change in Fastmail.
+- **`excludeQuote: true` removes the quoted or forwarded message.** Use it only when the user wants that.
+- **Pass the text in `markdownBody` too,** or the draft loses its formatting. If the answer has a `Warning`, tell the user.
+- **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, and a draft with colors, fonts or pictures in the text (`fastmail_get_email` with `format: "html"` shows them). Do not make a new draft in its place.
 <!-- /shared -->
 - Pass the new text in `body`, plus optional `htmlBody`/`markdownBody`.
 
@@ -202,6 +203,7 @@ ID: M1234abc | Thread: T5678
 1. `fastmail_get_inbox_updates` (no state token) -- returns current state + emails
 2. Save the `queryState` from the response
 3. `fastmail_get_inbox_updates` with `sinceQueryState` -- only changes since last check
+4. If the output says `NOT COMPLETE`, get the other emails with a higher `limit`, or tell the user that the list is not complete, before you save the new state. Later calls do not report those emails
 
 ## Error Handling
 

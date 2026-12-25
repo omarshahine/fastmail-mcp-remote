@@ -29,7 +29,7 @@ This connection cannot reply or forward. Do not write a new email in place of a 
 - **Give `markdownBody` and `textBody` together, with the same message.**
 - If you give `markdownBody` and `htmlBody`, the HTML is ignored.
 <!-- end -->
-- In `update_draft` and `reply_to_email` the plain text field is `body`, and it is required.
+- In `update_draft` and `reply_to_email` the plain text field is `body`. It is required for each new text.
 
 ## Markdown
 
@@ -94,7 +94,7 @@ Change the text of a draft and keep its formatting:
 <!-- if: update_draft -->
 | `is not a draft` | Only a message in Drafts can be edited. |
 | `Draft with ID` or `not found` | The draft was edited, sent or deleted. Look in `get_recent_emails` with `mailboxName: "drafts"`. |
-| `You now have two drafts` | The new draft is good. Ask if you may delete the old one that the answer names. |
+| `You now have two drafts` | Do not edit again. Look which drafts are there, tell the user, and ask which one to keep. |
 <!-- end -->
 | `needs the write access level` or `needs the send access level` | The connection lacks that right. Do not try again. The user must connect again to change it. |
 

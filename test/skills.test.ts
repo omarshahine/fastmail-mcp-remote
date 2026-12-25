@@ -222,11 +222,17 @@ describe("statements about results", () => {
 
   it("an edited draft has its formatting and none of the marks that get_email shows", async () => {
     const { fastmail, call } = await start();
-    const shown = textOf(await call("get_email", { emailId: "D203", format: "html" }));
+    const shown = textOf(await call("get_email", { emailId: "D203" }));
     expect(shown).toMatch(/\[WARNING: .*\[UNTRUSTED_EXTERNAL_DATA/s);
-    await call("update_draft", example("fastmail-write-format", "update_draft"));
-    const draft = fastmail.in("P-drafts").find((email) => email.inReplyTo)!;
-    expect(draft.html).toContain("<strong>Wednesday</strong>");
+    // Edit D203 as the skill says: take the message out of what was shown, leave out the marks, change one sentence.
+    const message = shown.slice(shown.indexOf("Hi Kim,"), shown.indexOf("Alex", shown.indexOf("Hi Kim,")) + 4);
+    expect(message).toContain("**run npm install**");
+    const markdownBody = message.replace("starts at 10", "starts at 11");
+    const newId = textOf(await call("update_draft", { draftId: "D203", body: markdownBody.replaceAll("**", ""), markdownBody })).match(/New draft ID: (\w+)/)![1];
+    const draft = fastmail.emails.get(newId)!;
+    expect(fastmail.emails.has("D203")).toBe(false);
+    expect(draft).toMatchObject({ subject: "Demo setup", to: [{ email: "kim@example.com" }] });
+    expect(draft.html).toBe("<div><p>Hi Kim,</p>\n<p>Please <strong>run npm install</strong> before the demo.</p>\n<p>The demo starts at 11.</p>\n<p>Alex</p>\n</div>");
     expect(`${draft.html}${draft.text}`).not.toMatch(/UNTRUSTED|WARNING/);
   });
 
@@ -251,6 +257,19 @@ describe("statements about results", () => {
     expect(second[0][1].notCreated.draft).toBeDefined();
     expect(second[1][1].notCreated.submission).toBeDefined();
     expect(fastmail.submissions).toHaveLength(1);
+  });
+
+  it("after a lost state, `total` shows that the list is not complete, and later calls do not report the rest", async () => {
+    const { call } = await start();
+    const updates = async (args: Record<string, unknown>) => {
+      const text = textOf(await call("get_inbox_updates", { mailboxId: "P-archive", ...args }));
+      return JSON.parse(text.slice(text.indexOf("\n\n") + 2));
+    };
+    const first = await updates({ sinceQueryState: "too-old", limit: 100 });
+    expect(first).toMatchObject({ isFullQuery: true, total: REPORTS });
+    expect(first.added).toHaveLength(100);
+    expect(await updates({ sinceQueryState: first.queryState })).toMatchObject({ isFullQuery: false, added: [] });
+    expect((await updates({ limit: 200 })).added).toHaveLength(REPORTS);
   });
 
   it("a memo is added and never replaced", async () => {
@@ -422,6 +441,10 @@ const WORKAROUNDS = /send again only if|make a new draft|then `create_memo`|use 
 const LIMITS: [string, string][] = [
   ["update_draft", "**The user makes these changes in Fastmail:** recipients, subject"],
   ["update_draft", "Do not make a new draft in its place"],
+  ["update_draft", "If the answer says `was not changed`"],
+  ["update_draft", "To add a file to a draft, leave out `body`"],
+  ["get_inbox_updates", "compare the number of emails in `added` with `total`"],
+  ["create_calendar_event !event_guests", "ask before you add the event without them"],
   ["create_memo", "Never delete the old note for this"],
   ["download_attachment create_draft|send_email|reply_to_email", "these tools cannot send it alone"],
   ["download_attachment reply_to_email", "Do not forward the email to share one file"],

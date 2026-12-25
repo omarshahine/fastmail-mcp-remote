@@ -21,7 +21,7 @@ import { z } from "zod";
 import { marked } from "marked";
 import { formatEmailAsMarkdown, htmlToMarkdown } from "./html-to-markdown";
 import { FastmailAuth } from "./fastmail-auth";
-import { allAttachments, JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
+import { allAttachments, assertDraft, JmapClient, SENT_MOVE_REFUSED } from "./jmap-client";
 import { ContactsCalendarClient } from "./contacts-calendar";
 import { getPermissionsConfig, getUserConfig, TOOL_CATEGORIES } from "./permissions";
 import { authorizeTool, DOWNLOAD_PREFIX, visibleToolsFor, type Grant } from "./access-levels";
@@ -39,6 +39,7 @@ import {
   type SendApprovalRecord,
   type SendApprovalRequestState,
 } from "./send-approval";
+import { editWarnings, escapeHtml, findQuote, FORWARD_SEPARATOR, readDraftBody, replyQuoteHtml } from "./draft-body";
 import { inlineReplyApprovalEnabled, isInlineReplyEligible } from "./inline-approval";
 import { executeApprovedSend } from "./send-execution";
 import { attachmentFilename } from "./attachment-filename";
@@ -418,8 +419,8 @@ function requiresServerApproval(ctx: ToolContext): boolean {
 
 /**
  * Build the quoted-original text and HTML for a reply, matching Fastmail's reply
- * button. Shared by `reply_to_email` (initial draft/send) and `update_draft`
- * (re-appended when a reply draft's message is edited).
+ * button. `update_draft` later finds this quote in the draft with `findQuote` and
+ * keeps it; it uses this function only to add a quote to a draft that has none.
  */
 function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: string } {
   const originalFrom = original.from?.[0];
@@ -456,12 +457,7 @@ function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: stri
     originalHtmlBody ||
     `<pre style="white-space: pre-wrap; font-family: inherit;">${originalTextBody.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>`;
 
-  const quotedHtml = `
-<br><br>
-<div style="color: #666;">On ${dateStr}, at ${timeStr}, ${senderName} &lt;${senderEmail}&gt; wrote:</div>
-<blockquote type="cite" style="margin: 10px 0 0 0; padding: 0 0 0 10px; border-left: 2px solid #ccc;">
-${quotedContent}
-</blockquote>`;
+  const quotedHtml = replyQuoteHtml(`On ${dateStr}, at ${timeStr}, ${senderName} &lt;${senderEmail}&gt; wrote:`, quotedContent);
 
   return { quotedText, quotedHtml };
 }
@@ -474,10 +470,6 @@ async function renderMarkdown(markdown: string): Promise<string> {
   return marked.parse(markdown, { gfm: true, breaks: true });
 }
 
-function escapeHtml(value: string): string {
-  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-}
-
 function formatAddress(addr: { name?: string | null; email?: string | null }): string {
   if (addr.name && addr.email && addr.name !== addr.email) return `${addr.name} <${addr.email}>`;
   return addr.email || addr.name || "";
@@ -487,15 +479,10 @@ function formatAddressList(addrs: any[] | null | undefined): string {
   return (addrs || []).map(formatAddress).filter(Boolean).join(", ");
 }
 
-const FORWARD_SEPARATOR = "---------- Forwarded message ----------";
-/** Exact prefixes buildForwardBlock emits, used to find the block again inside a draft. */
-const FORWARD_TEXT_MARKER = `\n\n${FORWARD_SEPARATOR}\n`;
-const FORWARD_HTML_MARKER = `\n<br><br>\n<div>${FORWARD_SEPARATOR}<br>\n`;
-
 /**
  * Build the forwarded-message block (header + original body) in text and HTML,
  * matching a mail client's Forward button. `update_draft` later finds this block
- * inside the draft via FORWARD_TEXT_MARKER / FORWARD_HTML_MARKER and keeps it.
+ * inside the draft with `findQuote` and keeps it.
  *
  * Every header value comes from a third party, so each one is HTML-escaped. The
  * original HTML body is carried over verbatim — that is what forwarding means.
@@ -552,28 +539,6 @@ ${originalContent}
 </div>`;
 
   return { forwardText, forwardHtml };
-}
-
-/**
- * Recover the forwarded block from an existing forward draft's own body. The
- * draft already holds exactly what is being forwarded, so there is nothing to
- * re-fetch: this still works when the original has no Message-ID, has been
- * deleted, or when References would point at a different message. The first
- * marker is used, so forwarded mail that itself contains a forward stays intact.
- */
-function extractForwardBlock(draft: any): { forwardText: string; forwardHtml: string } | null {
-  const bodyValues = draft.bodyValues as Record<string, { value: string }> | undefined;
-  const textPartId = draft.textBody?.find((part: any) => part.type === "text/plain")?.partId;
-  const htmlPartId = draft.htmlBody?.find((part: any) => part.type === "text/html")?.partId;
-  const text = (textPartId && bodyValues?.[textPartId]?.value) || "";
-  const html = (htmlPartId && bodyValues?.[htmlPartId]?.value) || "";
-  const textIndex = text.indexOf(FORWARD_TEXT_MARKER);
-  const htmlIndex = html.indexOf(FORWARD_HTML_MARKER);
-  if (textIndex === -1 && htmlIndex === -1) return null;
-  return {
-    forwardText: textIndex === -1 ? "" : text.slice(textIndex),
-    forwardHtml: htmlIndex === -1 ? "" : html.slice(htmlIndex),
-  };
 }
 
 /** The original email's attachments (including inline cid: images), re-referenced by blobId. */
@@ -1384,10 +1349,10 @@ export function registerAllTools(
   if (shouldRegister("update_draft")) {
     server.tool(
       "update_draft",
-      "Edit the body of an existing draft, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. Use attachments to add files to the draft. For a reply or forward draft, provide only your message text: the quoted original (or forwarded message) is re-derived and re-appended beneath it (from `replyToEmailId` if given, otherwise found via the draft's In-Reply-To header; a forward draft keeps its existing forwarded block). Only messages in Drafts can be edited.",
+      "Edit the message of an existing draft, or add files to it, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. To ONLY add files, pass `attachments` without `body`: the message stays exactly as it is. For a reply or forward draft, provide only your message text: the quoted original or forwarded message that is in the draft now stays beneath it, unchanged. If the draft has a quote that cannot be separated from the message with certainty (for example, because it was made or changed in another mail app), nothing is changed and the answer says so. Only messages in Drafts can be edited.",
       {
         draftId: z.string().describe("ID of the draft to edit."),
-        body: z.string().describe("The new message body (plain text). For a reply draft, provide only your message — the quoted original is re-appended automatically."),
+        body: z.string().optional().describe("The new message body (plain text). It replaces the whole message; for a reply or forward draft, provide only your message, without the quote. Leave it out to only add attachments and keep the message. Required with markdownBody or htmlBody."),
         htmlBody: z.string().optional().describe("New message body (HTML, optional). If not provided, plain text body is used."),
         markdownBody: z
           .string()
@@ -1397,11 +1362,11 @@ export function registerAllTools(
         replyToEmailId: z
           .string()
           .optional()
-          .describe("For reply drafts: ID of the email being replied to, used to regenerate the quoted original beneath your message. If omitted, the draft's In-Reply-To header is used to locate the source automatically."),
+          .describe("Only for a draft that has no quote: ID of the email whose complete text is added as the quoted original beneath your message. A quote that is already in the draft is kept as it is, and this ID is not used."),
         excludeQuote: z
           .boolean()
           .default(false)
-          .describe("If true, don't include a quoted original — your body becomes the entire draft. Default re-derives and keeps the quote for reply drafts."),
+          .describe("If true, remove the quoted or forwarded message: your body becomes the entire draft. Default keeps the one that is in the draft."),
       },
       async ({ draftId, body, htmlBody, markdownBody, replyToEmailId, excludeQuote, attachments }) => {
         try {
@@ -1412,32 +1377,57 @@ export function registerAllTools(
               content: [{ text: `Error: Draft with ID '${draftId}' not found`, type: "text" }],
             };
           }
+          assertDraft(draft, draftId);
 
-          // Resolve the source email so the reply quote can be regenerated, unless
-          // the caller opted out. Prefer an explicit replyToEmailId; otherwise fall
-          // back to the draft's own In-Reply-To header.
-          let source: any = null;
-          let forwardBlock: { forwardText: string; forwardHtml: string } | null = null;
-          if (!excludeQuote) {
-            if (replyToEmailId) {
-              source = await client.getEmailById(replyToEmailId);
-            } else if (draft.inReplyTo && draft.inReplyTo.length > 0) {
-              source = await client.getEmailByMessageId(draft.inReplyTo[0]);
-            } else {
-              // A forward draft (from forward_email) keeps its forwarded block verbatim.
-              forwardBlock = extractForwardBlock(draft);
+          // Everything that can refuse comes before updateDraft, which replaces the draft.
+          const old = readDraftBody(draft);
+          const unchanged = `Draft ${draftId} was not changed.`;
+          const updated = (newDraftId: string, notes: string[]) => ({
+            content: [
+              {
+                text: [`Draft updated. New draft ID: ${newDraftId}`, `The old ID (${draftId}) no longer exists — use the new ID for any further edits.`, ...notes].join("\n"),
+                type: "text" as const,
+              },
+            ],
+          });
+
+          if (body === undefined) {
+            if (markdownBody || htmlBody || replyToEmailId || excludeQuote) {
+              throw new Error(`${unchanged} \`body\` is required to change the message. Leave out all other body and quote parameters to only add files.`);
             }
+            if (!attachments?.length) throw new Error(`${unchanged} Pass a new \`body\`, or \`attachments\` to add.`);
+            if (!old.complete) {
+              throw new Error(`${unchanged} Its message has several parts and cannot be kept exactly. Add the file in Fastmail.`);
+            }
+            const newDraftId = await client.updateDraft({ draftId, textBody: old.text ?? "", htmlBody: old.html, draft, attachments });
+            return updated(newDraftId, [`Added ${attachments.length} file(s). The message is the same as before.`]);
+          }
+          if (attachments?.length && !body.trim() && !markdownBody && !htmlBody) {
+            throw new Error(`${unchanged} \`body\` is empty. To add files and keep the message, leave out \`body\`.`);
           }
 
+          const quote = findQuote(draft, old);
           let quotedText = "";
           let quotedHtml = "";
-          if (forwardBlock) {
-            ({ forwardText: quotedText, forwardHtml: quotedHtml } = forwardBlock);
-          } else if (source) {
-            ({ quotedText, quotedHtml } = buildReplyQuotes(source));
+          let quoteNote: string;
+          if (excludeQuote) {
+            quoteNote = quote.kind === "none"
+              ? "Your text is now the complete message."
+              : "The quoted or forwarded message was removed, because excludeQuote is true. All files of the draft are still attached.";
+          } else if (quote.kind === "unclear") {
+            throw new Error(`${unchanged} It has a quoted or forwarded message that cannot be separated from the user's message with certainty. The user can edit the draft in Fastmail. Only if the user wants the quoted or forwarded message removed: pass the complete new text with excludeQuote: true.`);
+          } else if (quote.kind === "none") {
+            if (replyToEmailId) {
+              ({ quotedText, quotedHtml } = buildReplyQuotes(await client.getEmailById(replyToEmailId)));
+              quoteNote = `The draft had no quote. The complete text of email ${replyToEmailId} was added as the quoted original.`;
+            } else {
+              quoteNote = "No quoted or forwarded message was found in the old draft, so your text is now the complete message.";
+            }
+          } else {
+            ({ text: quotedText, html: quotedHtml } = quote);
+            quoteNote = `${quote.kind === "forward" ? "Forwarded message" : "Quoted original"} preserved beneath your message. It is the one that was in the draft, unchanged.`;
           }
 
-          const finalTextBody = body + quotedText;
           const replyHtml = markdownBody ? await renderMarkdown(markdownBody) : htmlBody;
           const finalHtmlBody = replyHtml
             ? `<div>${replyHtml}</div>${quotedHtml}`
@@ -1445,20 +1435,14 @@ export function registerAllTools(
 
           const newDraftId = await client.updateDraft({
             draftId,
-            textBody: finalTextBody,
+            textBody: body + quotedText,
             htmlBody: finalHtmlBody,
             draft,
             attachments,
           });
 
-          return {
-            content: [
-              {
-                text: `Draft updated. New draft ID: ${newDraftId}\nThe old ID (${draftId}) no longer exists — use the new ID for any further edits.${forwardBlock ? "\nForwarded message preserved beneath your message." : source ? "\nQuoted original preserved beneath your message." : ""}`,
-                type: "text",
-              },
-            ],
-          };
+          const rich = markdownBody ? "markdown" : htmlBody ? "html" : null;
+          return updated(newDraftId, [quoteNote, ...editWarnings({ body: old, quote, newHtml: finalHtmlBody, rich })]);
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
           return {
@@ -1512,7 +1496,7 @@ export function registerAllTools(
   if (shouldRegister("get_inbox_updates")) {
     server.tool(
       "get_inbox_updates",
-      "Get inbox changes since a previous state. Returns only new/removed emails for incremental sync. On first call (no sinceQueryState), returns all inbox emails with a state token for future incremental calls.",
+      "Get inbox changes since a previous state. Returns only new/removed emails for incremental sync. Without sinceQueryState, or when that state is too old (isFullQuery: true), returns the newest emails up to `limit` with a new state token. Then compare the number in `added` with `total`: if `total` is higher, there are more emails than the answer shows, and later calls will not report them.",
       {
         sinceQueryState: z.string().optional().describe("Opaque JMAP query state token from a previous call. Omit for full fetch."),
         mailboxId: z.string().optional().describe("Mailbox ID to query (auto-discovers Inbox if omitted)"),

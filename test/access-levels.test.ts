@@ -528,6 +528,7 @@ describe("draft only: Write without Send", () => {
       expect(text(result)).not.toContain("/approve/send/");
     }
     expect(mail.createDraft).toHaveBeenCalledTimes(3);
+    mail.getEmailById.mockResolvedValueOnce({ ...EMAIL, keywords: { $draft: true } } as never);
     const changed = await callTool(worker, token, "update_draft", { draftId: "draft-1", body: "New" });
     expect(changed.isError, text(changed)).toBeFalsy();
     expect(updateDraft).toHaveBeenCalledOnce();

@@ -132,7 +132,10 @@ describe("reply and draft attachments", () => {
   });
 
   it("appends a file to a reply draft while keeping the existing attachment and quote", async () => {
-    const { client, getEmailById, update, makeRequest, upload } = setup();
+    const { getEmailById, reply, update, makeRequest, upload } = setup();
+    await reply(replyArgs, {});
+    const { bodyValues, textBody, htmlBody } = makeRequest.mock.calls[0][0].methodCalls[0][1].create.draft;
+    makeRequest.mockClear();
     const existingAttachment = {
       blobId: "blob-existing", name: "image.png", type: "image/png", cid: "image-1", disposition: "inline",
     };
@@ -142,13 +145,14 @@ describe("reply and draft attachments", () => {
       keywords: { $draft: true },
       mailboxIds: { drafts: true },
       attachments: [existingAttachment],
+      bodyValues, textBody, htmlBody,
     });
-    const findSource = vi.spyOn(client, "getEmailByMessageId").mockResolvedValue(original);
+    getEmailById.mockClear();
 
     const result = await update({ draftId: "old-draft", body: "Revised reply", attachments: [files[0]] }, {});
 
     expect(result.content[0].text).toContain("New draft ID: new-draft");
-    expect(findSource).toHaveBeenCalledWith(original.messageId[0]);
+    expect(getEmailById).toHaveBeenCalledExactlyOnceWith("old-draft");
     expect(upload).toHaveBeenCalledOnce();
     expect(makeRequest.mock.calls[0][0].methodCalls[0][1].create.draft).toMatchObject({
       attachments: [existingAttachment, uploaded[0]],

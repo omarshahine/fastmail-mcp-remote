@@ -21,6 +21,8 @@ interface Email extends Json {
   receivedAt: string;
   text?: string;
   html?: string;
+  /** JMAP body lists and values for a mail that has more than one text. */
+  parts?: Json;
   attachments: Json[];
 }
 
@@ -28,6 +30,14 @@ const address = (email: string, name: string | null = null) => ({ name, email })
 const ALEX = address(PRIMARY, "Alex Doe");
 const SAM = address("sam@example.com", "Sam Lee");
 const KIM = address("kim@example.com", "Kim Park");
+
+/** The quote as `reply_to_email` writes it. */
+export function serverQuote(attribution: string, text: string, html: string): { text: string; html: string } {
+  return {
+    text: `\n\n${attribution}\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`,
+    html: `\n<br><br>\n<div style="color: #666;">${attribution.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>\n<blockquote type="cite" style="margin: 10px 0 0 0; padding: 0 0 0 10px; border-left: 2px solid #ccc;">\n${html}\n</blockquote>`,
+  };
+}
 
 const MAILBOXES = [
   ["P-inbox", "Inbox", "inbox"], ["P-archive", "Archive", "archive"], ["P-drafts", "Drafts", "drafts"],
@@ -105,10 +115,14 @@ export class FakeFastmail {
       from: [ALEX], to: null, subject: "Weekly news", keywords: { $seen: true, $memo: true },
       inReplyTo: ["m103@mail.example.com"], receivedAt: "2026-03-01T08:00:00Z", text: "Ask Kim if we still need this.",
     });
+    const planning = serverQuote("On Mar 3, 2026, at 10:15 AM, Sam Lee <sam@example.com> wrote:",
+      "Hi Alex,\n\nDoes Tuesday at 3 pm work for you?\n\nSam", "<p>Hi Alex,</p><p>Does <b>Tuesday at 3 pm</b> work for you?</p><p>Sam</p>");
     seed("D201", "P-drafts", {
       threadId: "T-M101", from: [ALEX], to: [SAM], subject: "Re: Planning meeting", keywords: { $draft: true },
       inReplyTo: ["m101@mail.example.com"], references: ["m100@mail.example.com", "m101@mail.example.com"],
-      receivedAt: "2026-03-03T11:00:00Z", text: "Hi Sam,\n\nTuesday is good.\n\nAlex", html: "<p>Hi Sam,</p><p><strong>Tuesday</strong> is good.</p><p>Alex</p>",
+      receivedAt: "2026-03-03T11:00:00Z",
+      text: `Hi Sam,\n\nTuesday is good.\n\nAlex${planning.text}`,
+      html: `<div><p>Hi Sam,</p><p><strong>Tuesday</strong> is good.</p><p>Alex</p></div>${planning.html}`,
     });
     seed("D202", "P-drafts", {
       from: [ALEX], to: [KIM], subject: "Report", keywords: { $draft: true },
@@ -125,6 +139,29 @@ export class FakeFastmail {
       from: [ALEX], to: [SAM], subject: "Party invitation", keywords: { $draft: true }, receivedAt: "2026-03-04T14:00:00Z",
       text: "You are invited!\nThe party starts at 7 pm.",
       html: '<div style="background:#fde;font-family:Georgia"><h1 style="color:#b05">You are invited!</h1><p style="font-size:18px">The party starts at 7 pm.</p></div>',
+    });
+    // A reply to M105 without the sentence about the salaries, still in the form that this server writes.
+    const shortened = serverQuote("On Feb 20, 2026, at 9:00 AM, Sam Lee <sam@example.com> wrote:", "Here is the floor plan.", "<p>Here is the floor plan.</p>");
+    seed("D205", "P-drafts", {
+      from: [ALEX], to: [SAM], cc: [KIM], subject: "Re: Floor plan and salaries", keywords: { $draft: true }, receivedAt: "2026-03-05T09:00:00Z",
+      inReplyTo: ["m105@mail.example.com"], references: ["m105@mail.example.com"],
+      text: `Hi Sam,\n\nThank you, the plan is good.\n\nAlex${shortened.text}`,
+      html: `<div style="white-space: pre-wrap;">Hi Sam,\n\nThank you, the plan is good.\n\nAlex</div>${shortened.html}`,
+    });
+    // The same after Fastmail saved it with its own HTML. The source of this one is deleted.
+    seed("D206", "P-drafts", {
+      from: [ALEX], to: [KIM], subject: "Re: Office keys", keywords: { $draft: true }, receivedAt: "2026-03-05T10:00:00Z",
+      inReplyTo: ["deleted@mail.example.com"], references: ["deleted@mail.example.com"],
+      text: "Hi Kim,\n\nI have the keys.\n\nOn Thu, 5 Mar 2026, at 08:00, Kim Park wrote:\n> Who has the office keys?",
+      html: '<!DOCTYPE html><html><body><div>Hi Kim,</div><div><br></div><div>I have the keys.</div><div><br></div><div>On Thu, 5 Mar 2026, at 08:00, Kim Park wrote:</div><blockquote type="cite" id="qt"><div>Who has the office keys?</div></blockquote></body></html>',
+    });
+    // Made in Fastmail, with colors, a picture in the text, a file and a Reply-To address.
+    seed("D207", "P-drafts", {
+      from: [ALEX], to: [KIM], cc: [SAM], bcc: [address("lee@example.com")], replyTo: [address("alex.work@example.com")],
+      subject: "Garden photos", keywords: { $draft: true, $seen: true }, receivedAt: "2026-03-05T11:00:00Z",
+      text: "Hi Kim,\n\nthe garden in spring.\n\nAlex",
+      html: '<!DOCTYPE html><html><body><div style="color:#060">Hi Kim,</div><div><img src="cid:garden"></div><div>the garden in <b>spring</b>.</div><div>Alex</div></body></html>',
+      attachments: [this.part("B-salaries", "plants.csv"), { ...this.part("B-logo", "garden.png"), partId: "garden", disposition: "inline", cid: "garden" }],
     });
     this.events.push({ id: "E-1", calendarId: "C-work", title: "Team call", description: "", start: "2026-03-09T09:00:00-07:00", end: "2026-03-09T09:30:00-07:00", location: "", participants: [] });
     this.changed();
@@ -315,6 +352,7 @@ export class FakeFastmail {
       bodyValues: args.fetchTextBodyValues || args.fetchHTMLBodyValues || args.fetchAllBodyValues ? {
         ...(email.text !== undefined && { text: { value: email.text } }), ...(email.html !== undefined && { html: { value: email.html } }),
       } : {},
+      ...email.parts,
     };
     return Object.fromEntries(["id", ...(args.properties ?? Object.keys(full))].map((key) => [key, structuredClone(full[key] ?? null)]));
   }
@@ -334,7 +372,7 @@ export class FakeFastmail {
         const parent = [...this.emails.values()].find((email) => input.inReplyTo?.includes(email.messageId[0]));
         this.emails.set(id, {
           id, threadId: parent?.threadId ?? `T-${id}`, mailboxIds: input.mailboxIds, keywords: input.keywords ?? {},
-          from: input.from, to: input.to, cc: input.cc, bcc: input.bcc, replyTo: null, subject: input.subject,
+          from: input.from, to: input.to, cc: input.cc, bcc: input.bcc, replyTo: input.replyTo ?? null, subject: input.subject,
           inReplyTo: input.inReplyTo ?? null, references: input.references ?? null, messageId: [`${id.toLowerCase()}@mail.example.com`],
           receivedAt: new Date().toISOString().replace(/\.\d+/, ""),
           text: body(input.textBody, "text/plain"), html: body(input.htmlBody, "text/html"),

@@ -35,7 +35,7 @@ If a call says `Calendar access not available`, the account gives no calendar ac
 <!-- if: event_guests -->
 - **`participants` can send an invitation by email to each guest.** Add guests only when the user asked to invite them.
 <!-- else -->
-- **This connection cannot invite guests.** Leave out `participants`, and tell the user to add guests in Fastmail.
+- **This connection cannot invite guests.** If the user wants guests, ask before you add the event without them. The user can add them in Fastmail.
 <!-- end -->
 <!-- end -->
 

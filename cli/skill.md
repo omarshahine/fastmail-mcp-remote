@@ -60,7 +60,7 @@ fastmail email forward <id> --to a@example.com --body "FYI"   # Forward as a dra
 fastmail email forward <id> --to a@example.com --send         # Send the forward (see Sending)
 fastmail email forward <id> --to a@example.com --no-attachments  # Without file attachments (pictures in the text stay)
 fastmail email update-draft <draftId> --body "Revised text"                 # Edit an existing draft's body
-fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Edit a reply draft, name the email to quote
+fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Add the complete quote of <srcId> to a draft that has none
 ```
 
 ### Forwards — Critical Rules
@@ -111,10 +111,11 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Ed
 <!-- shared:edit-draft built from skills/shared/edit-draft.md, do not edit here -->
 - **`fastmail email update-draft <draftId>` replaces the whole message, and the draft ID changes.** Use the new ID from the answer for each later step.
 - **Read the draft first,** and pass the complete new message with only your change in it.
-- **Leave out the quoted original and the forwarded message.** They are added again, and the answer says `Quoted original preserved` or `Forwarded message preserved`. If a reply or forward draft gets no such line, the old text is lost: tell the user.
-- **`--no-quote` removes the quote.** Use it again on each edit of a reply that has no quote, or the quote comes back.
-- **Pass the text in `--markdown` too,** or the draft loses its formatting.
-- **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, a draft with colors, fonts or pictures in the text (`fastmail email <id> --raw` shows them), and a forward draft that was not made with these tools. Do not make a new draft in its place.
+- **Leave out the quoted original and the forwarded message.** The one in the draft stays as it is, also when the user made it shorter. The answer says `Quoted original preserved` or `Forwarded message preserved`.
+- **If the answer says `was not changed`,** the message and the quote cannot be separated safely, for example after a change in Fastmail. The old draft is still there. The user makes the change in Fastmail.
+- **`--no-quote` removes the quoted or forwarded message.** Use it only when the user wants that.
+- **Pass the text in `--markdown` too,** or the draft loses its formatting. If the answer has a `Warning`, tell the user.
+- **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, and a draft with colors, fonts or pictures in the text (`fastmail email <id> --raw` shows them). Do not make a new draft in its place.
 <!-- /shared -->
 - Pass the new text in `--body`, plus optional `--html`/`--markdown`. The new ID is printed in the output.
 
@@ -182,9 +183,11 @@ fastmail memo delete <emailId>                  # Delete for good. Only when the
 ### Incremental Sync
 
 ```bash
-fastmail updates                        # Get current state + all inbox emails
+fastmail updates                        # Current state + the newest inbox emails (--limit, default 100)
 fastmail updates --since <stateToken>   # Only changes since last check
 ```
+
+- If the output says `NOT COMPLETE`, get the other emails with a higher `--limit`, or tell the user that the list is not complete, before you keep the new state token. Later calls do not report those emails.
 
 ### Schema Introspection
 

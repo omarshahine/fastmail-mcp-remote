@@ -14,7 +14,7 @@ description: Work with files in Fastmail email. Use to [[create_draft|send_email
 | New email as a draft | `create_draft` with `attachments` |
 | New email, send now | `send_email` with `attachments` |
 | Reply | `reply_to_email` with `attachments` |
-| Existing draft | `update_draft` with `attachments` |
+| Existing draft | `update_draft` with `attachments`, and no `body` |
 
 `attachments` is a list. Each file has exactly three fields, and all are required:
 
@@ -25,9 +25,9 @@ description: Work with files in Fastmail email. Use to [[create_draft|send_email
 | `content` | The file as standard base64. No `data:` prefix, no base64url, no path, no URL, no blob ID. |
 
 - Attach only files that the user named. Never invent file content. If you cannot read the file and make base64 from it, the user attaches it in Fastmail.
-- **`update_draft` needs the complete message again.** The new files are added to the old ones. The draft gets a new ID.
+- **To add a file to a draft, leave out `body` in `update_draft`.** The message, the quote and the old files stay as they are. The draft gets a new ID. A `body` replaces the message.
 <!-- if: reply_draft update_draft -->
-- `forward_email` has no `attachments`. To add a file, save the forward as a draft and use `update_draft`. The user then sends it in Fastmail.
+- `forward_email` has no `attachments`. To add a file, save the forward as a draft, and then use `update_draft` without `body`. The user then sends it in Fastmail.
 <!-- end -->
 - An added picture is always a normal attachment. It cannot be placed inside the text.
 - [[create_draft|reply_draft: Before you say that a file is attached, call `get_email_attachments` with the newest draft ID, and compare the name and the size.]][[!create_draft !reply_draft: If the answer of the send has a draft ID, call `get_email_attachments` with it, and compare the name and the size.]]
@@ -60,10 +60,10 @@ description: Work with files in Fastmail email. Use to [[create_draft|send_email
 
 ## Examples
 
-Add a PDF to a draft. The message is given again, because it is replaced:
+Add a PDF to a draft, and keep its message:
 
 ```json
-{"tool": "update_draft", "arguments": {"draftId": "D202", "body": "Hi Kim,\n\nThe report is attached.\n\nAlex", "attachments": [{"filename": "report.pdf", "mimeType": "application/pdf", "content": "JVBERi0xLjQKJSVFT0YK"}]}}
+{"tool": "update_draft", "arguments": {"draftId": "D202", "attachments": [{"filename": "report.pdf", "mimeType": "application/pdf", "content": "JVBERi0xLjQKJSVFT0YK"}]}}
 ```
 
 Reply with a file:
@@ -92,6 +92,9 @@ Get a small file as base64:
 | `Invalid base64 content` | Remove a `data:...;base64,` prefix. Use standard base64, not base64url. |
 | `Invalid MIME type format` | Use `type/subtype`, for example `application/pdf`. |
 | `Invalid filename` | Use a simple name such as `report.pdf`. |
+<!-- if: update_draft -->
+| `was not changed` | The draft is as before, without the file. The user attaches it in Fastmail. |
+<!-- end -->
 | `is too large (` or `exceeds the 36 MiB limit` | Nothing was attached. The user attaches the file in Fastmail. |
 <!-- end -->
 <!-- if: download_attachment -->

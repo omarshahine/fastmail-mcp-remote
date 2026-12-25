@@ -104,7 +104,7 @@ cli/
 - `get_email` - Get a specific email by ID (includes threading: messageId, inReplyTo, references, threadId)
 - `send_email` - Send an email (supports attachments and reply threading)
 - `create_draft` - Create a draft email (supports attachments and reply threading)
-- `update_draft` - Edit an existing draft's body and optionally add files. The replacement draft gets a new ID and keeps existing attachments and the reply quote.
+- `update_draft` - Edit an existing draft's body, or only add files. The replacement draft gets a new ID and keeps existing attachments and the quoted or forwarded message that is in the draft.
 - `reply_to_email` - Reply to an email with automatic threading, quoting, and optional file attachments
 - `forward_email` - Forward an email with a standard forwarded-message header, the original body, and its attachments (like Fastmail's forward button)
 - `search_emails` - Search emails
@@ -241,16 +241,18 @@ Replies with attachments use the browser review page when send approval is requi
 
 ### Editing Drafts
 
-Use `update_draft` with the current draft ID and your revised message. It returns a new draft ID. For replies and forwards, provide your own message text and the tool appends the quote automatically.
+Use `update_draft` with the current draft ID and your revised message. It returns a new draft ID. For replies and forwards, provide your own message text. The quoted or forwarded message that is in the draft stays beneath it, unchanged, also when you made it shorter or deleted the original email.
+
+If the tool cannot tell with certainty where your message ends and the quote begins (mostly after another mail app saved the draft), it changes nothing and says so. To only add files, leave out `body`: the message stays exactly as it is.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `draftId` | string | required | ID of the draft to edit |
-| `body` | string | required | Revised message in plain text |
+| `body` | string | optional | Revised message in plain text. Leave it out to only add files. |
 | `htmlBody` / `markdownBody` | string | optional | Formatted message body. Markdown takes precedence. |
 | `attachments` | array | optional | Additional files with `filename`, `mimeType`, and base64-encoded `content` (max 25 MB per file). Existing attachments are kept. |
-| `replyToEmailId` | string | optional | Source email for the reply quote. Defaults to lookup via the draft's In-Reply-To header. |
-| `excludeQuote` | boolean | `false` | Omit the quoted or forwarded message |
+| `replyToEmailId` | string | optional | Only for a draft without a quote: the email whose complete text is added as the quote |
+| `excludeQuote` | boolean | `false` | Remove the quoted or forwarded message |
 
 ### Forwarding Emails
 

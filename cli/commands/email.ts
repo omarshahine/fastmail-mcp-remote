@@ -332,8 +332,8 @@ export function registerEmailCommands(
     .requiredOption("--body <text>", "New message body (plain text)")
     .option("--html <text>", "New HTML body")
     .option("--markdown <text>", "New Markdown body")
-    .option("--reply-to <emailId>", "For reply drafts: source email ID to regenerate the quoted original")
-    .option("--no-quote", "Exclude quoted original (body becomes the entire draft)")
+    .option("--reply-to <emailId>", "Only for a draft without a quote: ID of the email whose complete text is added as the quote")
+    .option("--no-quote", "Remove the quoted or forwarded message (body becomes the entire draft)")
     .option("--dry-run", "Preview what would be updated without updating")
     .action(async (draftId, opts) => {
       validateIds(draftId, "draft ID");
