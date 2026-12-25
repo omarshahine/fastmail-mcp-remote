@@ -144,7 +144,7 @@ describe("update_draft, generated drafts", () => {
         if (input === "file") {
           expect([draft.text, draft.html], name).toEqual([old.text, old.html]);
           expect(["picture without cid", "second text"].includes(fault), name).toBe(false);
-          expect(answer, name).toContain("The message is the same as before");
+          expect(answer, name).toContain("The text and the HTML of the message are the same as before");
           continue;
         }
         expect(draft.text!.startsWith("New"), name).toBe(true);

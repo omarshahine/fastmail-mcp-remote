@@ -37,10 +37,13 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A send that waits for approval says what is different in the message, for example a
   picture that was left out: in the answer, the question of the client, the review page
   and the review card. Such a reply needs the review page.
-- After each change of a draft text, the answer of `update_draft` has the complete old
-  text that was replaced, if the connection can read mail.
-- `forward_email` without files keeps only pictures that the HTML displays, also when the
-  original has them as files. A file that is only linked is left out. `send_copy` is refused if Fastmail gives only a part of the text.
+- After each change of a draft text, the answer of `update_draft` has the old text
+  that was replaced, if the connection can read mail. It has the plain text and the text
+  of the HTML, if they are not the same. In Code Mode, the draft is not changed if this
+  answer would be too long.
+- `forward_email` without files keeps only pictures that are marked inline, or that an
+  `<img>` displays. A file that only a link or a style names is left out, with a warning.
+  `send_copy` is refused if Fastmail gives only a part of the text.
 - `reply_to_email`, `forward_email` and `update_draft` quote all texts of the original,
   for example before and after a picture. Before, it was only the first one. If Fastmail
   does not give the complete text, the answer says so, and nothing is sent directly.
@@ -50,7 +53,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `fastmail updates` says when its list is not complete.
 
 ### Changed
-- `update_draft` can add files without `body`. The message then stays as it is, or the draft is not changed.
+- `update_draft` can add files without `body`. The message then stays as it is, or the
+  draft is not changed, for example when it has a picture that no `<img>` displays.
 - MCP packages: client and server 2.6.0, sdk 1.32.2, agents 0.38.1.
 - The CLI and OpenClaw skills take the shared rules for replies, forwards, draft
   edits, sending and safety from `skills/shared/`.

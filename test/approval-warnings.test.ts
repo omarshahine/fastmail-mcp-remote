@@ -20,7 +20,7 @@ import { approvalNamespace } from "./helpers/approval-store";
 import { FakeFastmail } from "./helpers/fake-fastmail";
 
 const USER = "owner@example.com";
-const PICTURE = "1 picture(s) or other media in or after the text were left out";
+const PICTURE = "1 picture(s) or other file(s) that stand in the original message, or that its HTML names, were left out";
 const CHARACTERS = "Fastmail could not read some characters of the original email";
 
 beforeEach(() => { _resetCache(); vi.spyOn(console, "log").mockImplementation(() => {}); });
