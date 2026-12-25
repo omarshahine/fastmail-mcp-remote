@@ -51,13 +51,13 @@ fastmail email search "" --attachments --limit 5     # Emails with attachments
 ### Composing
 
 ```bash
-fastmail email send --to user@example.com --subject "Hi" --body "Hello!"   # Returns authenticated approval URL
+fastmail email send --to user@example.com --subject "Hi" --body "Hello!"   # Sends, or returns an approval URL: read the answer
 fastmail email draft --to user@example.com --subject "Draft" --body "..."   # NEW draft only — never for replies
 fastmail email reply <id> --body "Thanks!"           # Save reply as draft (default, correct for replies)
-fastmail email reply <id> --body "Thanks!" --send    # Prepare immediate reply for server approval
+fastmail email reply <id> --body "Thanks!" --send    # Send the reply (see Sending)
 fastmail email reply <id> --body "Noted" --all       # Reply all (only when user selected reply-all)
 fastmail email forward <id> --to a@example.com --body "FYI"   # Forward as a draft (original body + attachments included)
-fastmail email forward <id> --to a@example.com --send         # Prepare immediate forward for server approval
+fastmail email forward <id> --to a@example.com --send         # Send the forward (see Sending)
 fastmail email forward <id> --to a@example.com --no-attachments  # Forward without file attachments
 fastmail email update-draft <draftId> --body "Revised text"                 # Edit an existing draft's body
 fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Edit a reply draft, regenerate the quote
@@ -86,18 +86,39 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Ed
 
 ### Sending
 
-<!-- shared:approval built from skills/shared/approval.md, do not edit here -->
-- **A send waits for the user.** The email stays a Fastmail draft and the answer has a review link. Nothing is sent until the user approves it. Give the user the link, and do not say that the email was sent.
-- **The approval ends after 10 minutes,** and it also ends when the draft is changed. Then ask for the send again.
+<!-- shared:send-result built from skills/shared/send-result.md, do not edit here -->
+**Read the answer of each send, and tell the user exactly that.** Some servers send at once, others wait for an approval, so get a clear yes for the recipients and the text first.
+
+| Answer says | Meaning | Do this |
+|---|---|---|
+| `sent successfully` | The mail is out | Say that it was sent. Do not send it again. |
+| `Nothing will be sent until you approve it` | It waits as a draft, for 10 minutes | Say that it is not sent yet. The user approves it on the review card, if the answer offers that, or at the link. Never approve it yourself. |
+| `declined` or `expired` | Not sent, the draft is kept | Say so, and ask before you try again. |
+| `being processed`, a timeout or an unclear error | Not known | Look in Sent first. Send again only if it is not there and the user agrees. |
+
+- A change of a waiting draft ends its approval. Then ask for the send again.
 <!-- /shared -->
 - This is the same for `email send`, `email reply --send` and `email forward --send`.
+
+### Sending an Existing Draft
+
+<!-- shared:existing-draft built from skills/shared/existing-draft.md, do not edit here -->
+**No tool sends an existing draft.** The user can send it in Fastmail, and that keeps it exactly as it is.
+
+To send it from here, read the draft, make the same mail again and send that. If a file or a recipient cannot go with it, leave the sending to the user.
+
+- **New mail:** `fastmail email send`.
+- **Reply draft** (it has an `inReplyTo`): `fastmail email reply <id>` on the original email. Pass `--send`. A new email loses the conversation and the quote.
+- **Forward draft:** `fastmail email forward <id>` on the original email. Pass `--send`.
+- When the answer says that it was sent, offer to delete the old draft, so that it does not go out two times.
+<!-- /shared -->
 
 ### Editing a Draft
 
 <!-- shared:edit-draft built from skills/shared/edit-draft.md, do not edit here -->
 - **`fastmail email update-draft <draftId>` replaces the body, and the draft ID changes.** Use the new ID from the answer for each later step. The old ID is gone.
 - **It keeps** the recipients, the subject, the sender, the threading and the attachments.
-- **Give the complete new message, but only your own text.** The quoted original of a reply draft and the forwarded message of a forward draft are added again automatically.
+- **Give the complete new message, but only your own text.** The quoted original of a reply draft and the forwarded message of a forward draft are added again. The answer then says `Quoted original preserved` or `Forwarded message preserved`. Without that line the draft has only your text now: tell the user.
 - **Quote of a reply draft:** the original is found through the `In-Reply-To` header of the draft. `--reply-to <sourceEmailId>` names it directly.
 - **`--no-quote` removes the quote.** Use it again on each edit of a reply that has no quote, or the quote comes back. On a forward draft it removes the forwarded message.
 <!-- /shared -->

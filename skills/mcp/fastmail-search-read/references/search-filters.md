@@ -34,11 +34,14 @@ If two folders have a similar name, use the ID and not `mailboxName`.
 
 ## More than 100 results
 
-There are no pages. Go back in time:
+There are no pages. Go back in time, with a small overlap, because emails can have the same time:
 
 1. Call `advanced_search` with `limit: 100` in JSON.
-2. Take the `receivedAt` of the last result, and pass it as `before` in the next call.
-3. Stop when a call returns fewer than 100.
+2. Take the `receivedAt` of the last result, add one second, and pass it as `before` in the next call.
+3. Leave out the IDs that you already have.
+4. Stop when a call returns fewer than 100. Then the list is complete.
+
+If a full page has no new ID, 100 or more emails have the same time. Split the search with another filter, such as `subject` or `mailboxId`, or tell the user that the list is not complete.
 
 ## What cannot be searched
 

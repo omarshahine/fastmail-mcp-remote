@@ -17,13 +17,14 @@ import { applyConditions, FLAGS } from "../src/skills/render";
 const ROOT = fileURLToPath(new URL("..", import.meta.url).href);
 
 type Names = Record<
-  "reply" | "forward" | "create_draft" | "update_draft" | "send_now" | "reply_all" | "quote_source" | "no_quote",
+  "reply" | "forward" | "send_email" | "create_draft" | "update_draft" | "send_now" | "reply_all" | "quote_source" | "no_quote",
   string
 >;
 
 const MCP: Names = {
   reply: "`reply_to_email`",
   forward: "`forward_email`",
+  send_email: "`send_email`",
   create_draft: "`create_draft`",
   update_draft: "`update_draft`",
   send_now: "Pass `sendImmediately: true`",
@@ -36,6 +37,7 @@ const SURFACES: Record<string, Names> = {
   "cli/skill.md": {
     reply: "`fastmail email reply <id>`",
     forward: "`fastmail email forward <id>`",
+    send_email: "`fastmail email send`",
     create_draft: "`fastmail email draft`",
     update_draft: "`fastmail email update-draft <draftId>`",
     send_now: "Pass `--send`",
@@ -47,6 +49,7 @@ const SURFACES: Record<string, Names> = {
     ...MCP,
     reply: "`fastmail_reply_to_email`",
     forward: "`fastmail_forward_email`",
+    send_email: "`fastmail_send_email`",
     create_draft: "`fastmail_create_draft`",
     update_draft: "`fastmail_update_draft`",
   },

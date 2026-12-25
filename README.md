@@ -147,7 +147,7 @@ cli/
 | `fastmail-memos` | Private notes on an email |
 | `fastmail-account-access` | What a connection may do, and what to do after "Permission denied" |
 
-- **The text fits the connection.** It names only tools that the connection can use, so a connection without Send is not told to send. The text is advice: each call is still checked, and a send still needs its approval.
+- **The text fits the connection.** It names only tools that the connection can use, so a connection without Send is not told to send. The text is advice: each call is still checked, and the send approval mode of the server still applies.
 - **Clients without skills support** get a short `instructions` text with the most important rules and the addresses of the skills, which they can open as normal resources. Their tools do not change.
 - Code Mode (`/mcp/code`) serves no skills.
 

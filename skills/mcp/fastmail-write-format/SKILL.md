@@ -1,15 +1,7 @@
 <!-- requires: create_draft|update_draft|send_email -->
 ---
 name: fastmail-write-format
-<!-- if: create_draft send_email -->
-description: Write, format, draft, edit or send a new email in Fastmail, with Markdown, HTML or plain text, sender address, cc and bcc. Use for each new email, for formatting questions (bold, lists, tables, links), and to change an existing draft.
-<!-- end -->
-<!-- if: create_draft !send_email -->
-description: Write, format or edit an email draft in Fastmail, with Markdown, HTML or plain text, sender address, cc and bcc. Use for each new email, for formatting questions (bold, lists, tables, links), and to change an existing draft. This connection saves drafts and cannot send.
-<!-- end -->
-<!-- if: !create_draft -->
-description: Write, format and send a new email in Fastmail, with Markdown, HTML or plain text, sender address, cc and bcc. Use for each new email and for formatting questions (bold, lists, tables, links). This connection cannot save drafts.
-<!-- end -->
+description: Write[[create_draft: , format, draft, edit]][[!create_draft: , format]][[send_email:  or send]] a new email in Fastmail, with Markdown, HTML or plain text, sender address, cc and bcc. Use for each new email[[update_draft: , to change an existing draft]] and for formatting questions (bold, lists, tables, links).[[!send_email:  This connection saves a new email as a draft and cannot send it.]][[!create_draft:  This connection cannot save a new email as a draft.]]
 ---
 
 # Write and format mail
@@ -64,10 +56,16 @@ Keep an email simple: short paragraphs, few headings, a table only for real data
 ## Sending
 
 <!-- if: send_email -->
-<!-- include: approval -->
-- No tool sends an existing draft. The user sends it in Fastmail, or you call `send_email` with the full content and offer to delete the old draft.
+<!-- include: send-result -->
 <!-- else -->
-- This connection cannot send. Save a draft, and tell the user to review and send it in Fastmail.
+- This connection cannot send a new email. Save a draft, and tell the user to review and send it in Fastmail.
+- Replies and forwards can be sent. Use `reply_to_email` with `sendImmediately: true`, as the skill `fastmail-reply-forward` says.
+<!-- end -->
+
+<!-- if: update_draft -->
+## Send an existing draft
+
+<!-- include: existing-draft -->
 <!-- end -->
 
 ## Examples
@@ -95,12 +93,11 @@ Change the text of a draft and keep its formatting:
 | Answer contains | Do this |
 |---|---|
 | `From address is not verified` | Use an address from `list_identities`. |
-<!-- if: send_email approval -->
-| `declined` | The approval was refused, by the user or by a client that cannot show the page. Nothing was sent, and the draft is kept. Say so, and ask before you try again. |
-<!-- end -->
+<!-- if: update_draft -->
 | `is not a draft` | Only a message in Drafts can be edited. |
 | `Draft with ID` or `not found` | The draft was edited, sent or deleted. Look in `get_recent_emails` with `mailboxName: "drafts"`. |
 | `You now have two drafts` | The new draft is good. Offer to delete the old one that the answer names. |
+<!-- end -->
 | `needs the write access level` or `needs the send access level` | The connection lacks that right. Do not try again. The user must connect again to change it. |
 
 ## Safety

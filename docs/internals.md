@@ -101,8 +101,11 @@ Uses the same OAuth flow as `/mcp`.
 
 - A line, a table row or a JSON example that names a tool which the connection does not have is left out, also `sendImmediately: true` without Send. Sections that become empty go too. This needs no marks.
 - `<!-- requires: a|b -->` on the first line of a SKILL.md says when the skill is served at all.
-- `<!-- if: a b|c !d -->`, `<!-- else -->` and `<!-- end -->`, each on its own line, choose between texts. A space means "and", `|` "or", `!` "not". The names are tool names and `reply_draft`, `reply_send`, `event_guests` and `approval`.
+- `<!-- if: a b|c !d -->`, `<!-- else -->` and `<!-- end -->`, each on its own line, choose between texts. A space means "and", `|` "or", `!` "not". The names are tool names and `reply_draft`, `reply_send` and `event_guests`.
+- `[[a b|c: text]]` inside a line keeps a claim only with the right that it needs. Use it for words that name no tool, such as "add a file to an existing draft" in a description.
 - `<!-- include: reply -->` puts in a shared rule.
+
+The text does not know the approval mode, because the CLI and OpenClaw skills cannot. It tells the model to read the answer of a send (`skills/shared/send-result.md`), and a test compares the words in that table with the real answers in each mode.
 
 Each example is a caption line that ends with a colon, then a `json` block with `tool` and `arguments`. The tests run it against the fake Fastmail, so use the IDs from `test/helpers/fake-fastmail.ts`.
 

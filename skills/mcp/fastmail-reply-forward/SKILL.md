@@ -4,7 +4,7 @@ name: fastmail-reply-forward
 <!-- if: reply_draft -->
 description: Reply to, reply all to, or forward an email in Fastmail, as a draft by default. Use when the user wants to answer, respond to, draft a reply to, forward, pass on or resend an existing email.
 <!-- else -->
-description: Reply to, reply all to, forward or resend an existing email in Fastmail. Use when the user wants to answer, respond to, forward, pass on or resend an email. This connection sends and cannot save a draft.
+description: [[reply_to_email: Reply to, reply all to, forward or resend]][[!reply_to_email: Resend]] an existing email in Fastmail. Use when the user wants to [[reply_to_email: answer, respond to, forward, pass on or ]]resend an email. This connection sends it, and cannot save it as a draft.
 <!-- end -->
 ---
 
@@ -17,7 +17,7 @@ For a new email that is not a reply, use the skill `fastmail-write-format`.
 1. Find the email and note its `emailId`: `search_emails` or `get_recent_emails`.
 2. Read the conversation before you write: `get_thread` with the `threadId`, or with the `emailId`. Check that nobody answered already.
 3. Reply to the newest relevant message with `reply_to_email`, or use `forward_email`.
-4. Tell the user the recipients, the subject and the draft ID from the answer.
+4. Tell the user the recipients, the subject and what the answer says: [[reply_draft: saved as a draft, with its ID]][[reply_draft reply_send|send_copy: , or ]][[reply_send|send_copy: sent, or waiting for approval]].
 
 ## Reply
 
@@ -37,20 +37,21 @@ For a new email that is not a reply, use the skill `fastmail-write-format`.
 - **`to` is required.** The note (`body`, `markdownBody` or `htmlBody`), `cc` and `bcc` are optional.
 - **`includeAttachments: false`** leaves out the files. Pictures inside the text always stay.
 <!-- end -->
-- `send_copy` sends the original again without a forward header and without a note. Use it only when the user wants the email unchanged. It always asks for a send, never for a draft.
-
-## Sending
+- `send_copy` sends the original again without a forward header and without a note. Use it only when the user wants the email unchanged. It is a send, with no draft option.
 
 <!-- if: reply_send|send_copy -->
-<!-- include: approval -->
+## Sending
+
+<!-- include: send-result -->
+<!-- if: get_recent_emails -->
+- After an approval, the mail is in `get_recent_emails` with `mailboxName: "sent"`, with the ID of the draft.
 <!-- end -->
-<!-- if: reply_send|send_copy approval -->
-- While it waits, tell the user: who gets it, the subject, the link, and that nothing is sent yet. If the client shows a review card, the user can open the page from there. Never open the link or approve for the user.
-- To see if it was sent, look for the draft ID in `get_recent_emails` with `mailboxName: "sent"`. A sent email keeps that ID.
 <!-- end -->
-- No tool sends an existing draft. The user opens it in Fastmail and sends it.
-<!-- if: reply_draft reply_send -->
-- If the user wants to send a draft from here, make the reply again with `sendImmediately: true`, and offer to delete the old draft.
+
+<!-- if: reply_draft -->
+## Send an existing draft
+
+<!-- include: existing-draft -->
 <!-- end -->
 
 ## Examples
@@ -83,7 +84,9 @@ Send an email again, unchanged:
 
 - Formatting in `body`: `**bold**` stays as stars there. Put it into `markdownBody`.
 - A new email with "Re:" in the subject in place of `reply_to_email`.
+<!-- if: get_thread -->
 - A reply without reading the thread first.
+<!-- end -->
 
 ## Errors
 
@@ -93,9 +96,6 @@ Send an email again, unchanged:
 | `From address is not verified` | Use an address from `list_identities`. |
 <!-- if: reply_draft -->
 | `needs the send access level` or `not available for delegate accounts` | Do not try again. Save a draft, and say that the user can send it in Fastmail or connect again with Send. |
-<!-- end -->
-<!-- if: reply_send|send_copy approval -->
-| `declined` | The approval was refused, by the user or by a client that cannot show the page. Nothing was sent, and the draft is kept. Say so, and ask before you try again. |
 <!-- end -->
 | `Unrecognized key` | A parameter name is wrong. `reply_to_email` has no `to`, `cc` or `subject`. |
 

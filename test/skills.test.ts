@@ -12,13 +12,14 @@ vi.mock("@cloudflare/codemode", () => ({ DynamicWorkerExecutor: vi.fn(), normali
 import { ACCESS_LEVELS, TOOL_LEVELS, visibleToolsFor, type AccessLevel, type Grant } from "../src/access-levels";
 import { _resetCache, TOOL_CATEGORIES } from "../src/permissions";
 import { guidanceFor, renderInstructions, renderSkills, usesOf } from "../src/skills";
-import { applyConditions, namedTools, renderText, type ToolExample } from "../src/skills/render";
+import { applyConditions, holds, namedTools, renderText, type ToolExample, type Uses } from "../src/skills/render";
 import { buildSkills } from "../tools/build-skills";
-import { FakeFastmail, PDF, PRIMARY } from "./helpers/fake-fastmail";
+import { MAX_MCP_BODY_BYTES } from "../src/mcp-input";
+import { FakeFastmail, PDF, PRIMARY, REPORTS } from "./helpers/fake-fastmail";
 import { callTool, connect, makeWorker, readRpc, rpc } from "./helpers/worker";
 
 const EVERY_TOOL = Object.keys(TOOL_LEVELS).filter((name) => !name.startsWith("ui_"));
-const FULL = new Set([...EVERY_TOOL, "reply_draft", "reply_send", "event_guests", "approval"]);
+const FULL = new Set([...EVERY_TOOL, "reply_draft", "reply_send", "event_guests"]);
 
 function examplesIn(files: Record<string, string>): (ToolExample & { at: string })[] {
   return Object.entries(files).flatMap(([path, text]) =>
@@ -38,9 +39,9 @@ describe("built files", () => {
     for (const path of ["cli/skill.md", "openclaw-plugin/skills/fastmail/SKILL.md"]) {
       const text = buildSkills()[path];
       const rules = [...text.matchAll(/<!-- shared:([\w-]+) /g)].map((match) => match[1]).sort();
-      expect(rules, path).toEqual(["approval", "edit-draft", "forward", "reply", "untrusted"]);
+      expect(rules, path).toEqual(["edit-draft", "existing-draft", "forward", "reply", "send-result", "untrusted"]);
       expect(text).toMatch(/Never use `(fastmail email draft|fastmail_create_draft)` for a reply/);
-      expect(text).not.toMatch(/\{\{|<!-- (if|else|end|include)/);
+      expect(text).not.toMatch(/\{\{|\[\[|<!-- (if|else|end|include)/);
     }
   });
 });
@@ -50,6 +51,13 @@ describe("renderer", () => {
     expect(() => applyConditions("<!-- if: get_email -->", FULL)).toThrow("without an end");
     expect(() => applyConditions("<!-- end -->", FULL)).toThrow("without an if");
     expect(() => applyConditions("<!-- if: no_such_tool -->\n<!-- end -->", FULL)).toThrow("no_such_tool");
+  });
+
+  it("keeps a claim only with its right", () => {
+    const text = "Use to read[[update_draft: , or to edit a draft]][[!update_draft send_email|reply_send:  or send]].";
+    expect(renderText(text, new Set(["update_draft"]))).toBe("Use to read, or to edit a draft.\n");
+    expect(renderText(text, new Set(["reply_send"]))).toBe("Use to read or send.\n");
+    expect(() => renderText("[[no_such_tool: x]]", FULL)).toThrow("no_such_tool");
   });
 
   it("drops lines, examples and sections of tools that are not there", () => {
@@ -68,7 +76,7 @@ describe("content", () => {
 
   it("is short, in one frontmatter shape, with working references", () => {
     for (const [path, text] of Object.entries(files)) {
-      expect(text, path).not.toMatch(/\{\{|<!--|—/);
+      expect(text, path).not.toMatch(/\{\{|\[\[|<!--|—/);
       if (!path.endsWith("/SKILL.md")) continue;
       const root = path.split("/")[0];
       const [, name, description] = text.match(/^---\nname: (.+)\ndescription: (.+)\n---\n/) ?? [];
@@ -103,9 +111,9 @@ describe("content", () => {
 });
 
 describe("statements about results", () => {
-  async function start(levels: AccessLevel[] = ["write", "send"]) {
+  async function start(levels: AccessLevel[] = ["write", "send"], vars: Record<string, string> = {}) {
     const fastmail = new FakeFastmail();
-    const worker = await makeWorker({ fastmail });
+    const worker = await makeWorker({ fastmail, vars });
     const { access_token } = await connect(worker, levels);
     return { fastmail, call: (tool: string, args: Record<string, unknown>) => callTool(worker, access_token, tool, args) };
   }
@@ -129,6 +137,86 @@ describe("statements about results", () => {
     expect(JSON.stringify(result)).toMatch(/https:\/\/worker\.example\//);
     expect(fastmail.submissions).toEqual([]);
     expect(fastmail.in("P-drafts")[0].cc).toMatchObject([{ email: "kim@example.com" }]);
+  });
+
+  it("each send answer has the words that the skills name, in each approval mode", async () => {
+    const rules = renderSkills(FULL)["fastmail-write-format/SKILL.md"];
+    const sends: [string, Record<string, unknown>][] = [
+      ["send_email", { to: ["sam@example.com"], subject: "x", textBody: "x" }],
+      ["reply_to_email", { emailId: "M101", body: "x", sendImmediately: true }],
+      ["forward_email", { emailId: "M101", to: ["kim@example.com"], sendImmediately: true }],
+      ["send_copy", { emailId: "M101", to: ["kim@example.com"] }],
+    ];
+    for (const [mode, phrase, sent] of [["required", "Nothing will be sent until you approve it", 0], ["client", "sent successfully", 1], ["off", "sent successfully", 1]] as const) {
+      expect(rules).toContain(`\`${phrase}\``);
+      for (const [tool, args] of sends) {
+        const { fastmail, call } = await start(["write", "send"], { SEND_APPROVAL_MODE: mode });
+        expect(JSON.stringify(await call(tool, args)), `${mode} ${tool}`).toContain(phrase);
+        expect(fastmail.submissions.length, `${mode} ${tool}`).toBe(sent);
+      }
+    }
+    // The other answers come from the same function; a test here would need a browser approval.
+    const source = readFileSync(fileURLToPath(new URL("../src/tools.ts", import.meta.url).href), "utf8");
+    for (const phrase of ["declined", "expired"]) {
+      expect(source).toContain(`Email not sent. The approval ${phrase === "declined" ? "was declined" : "expired"}.`);
+      expect(rules).toContain(`\`${phrase}\``);
+    }
+    expect(source).toContain("The email send is being processed.");
+    expect(source).toContain("Approve it in the review card, or");
+  });
+
+  it("the way to more than 100 results finds each email, also with equal times", async () => {
+    const { call } = await start();
+    const page = async (before?: string): Promise<{ id: string; receivedAt: string }[]> => {
+      const { content } = await call("advanced_search", { from: "reports@example.com", limit: 100, ...(before && { before }) });
+      const text = content[0].text as string;
+      return JSON.parse(text.slice(text.indexOf("\n\n") + 2));
+    };
+    const first = await page();
+    const last = first[99].receivedAt;
+    const found = new Set(first.map(({ id }) => id));
+    const second = await page(new Date(Date.parse(last) + 1000).toISOString());
+    expect(second.length).toBeLessThan(100);
+    for (const { id } of second) found.add(id);
+    expect(found.size).toBe(REPORTS);
+    // Without the added second, the email with the same time is lost.
+    const naive = new Set([...first, ...await page(last)].map(({ id }) => id));
+    expect(naive.size).toBe(REPORTS - 1);
+  });
+
+  it("a move loses the other folders, get_email shows them, and marks are set and not switched", async () => {
+    const { fastmail, call } = await start();
+    const shown = JSON.stringify(await call("get_email", { emailId: "M104", format: "html" }));
+    expect(shown).toMatch(/mailboxIds[^}]*P-inbox[^}]*P-receipts/);
+    await call("move_email", { emailId: "M104", targetMailboxId: "P-archive" });
+    await call("move_email", { emailId: "M104", targetMailboxId: "P-inbox" });
+    expect(fastmail.emails.get("M104")!.mailboxIds).toEqual({ "P-inbox": true });
+
+    await call("bulk_mark_read", { emailIds: ["M101", "M103"] });
+    await call("bulk_mark_read", { emailIds: ["M101", "M103"], read: false });
+    expect(fastmail.emails.get("M103")!.keywords).toEqual({});
+  });
+
+  it("update_draft says when it kept a quote, and only then", async () => {
+    const { call } = await start();
+    expect(JSON.stringify(await call("update_draft", { draftId: "D201", body: "x" }))).toContain("Quoted original preserved");
+    expect(JSON.stringify(await call("update_draft", { draftId: "D202", body: "x" }))).not.toContain("preserved");
+    const forward = JSON.stringify(await call("forward_email", { emailId: "M102", to: ["kim@example.com"], body: "FYI" }));
+    const draftId = forward.match(/D\d{3,}/)![0];
+    expect(JSON.stringify(await call("update_draft", { draftId, body: "New" }))).toContain("Forwarded message preserved");
+  });
+
+  it("the size limits are those of the code", async () => {
+    const text = renderSkills(FULL)["fastmail-attachments/SKILL.md"];
+    expect(text).toContain(`${MAX_MCP_BODY_BYTES / 1024 / 1024} MiB for the whole request`);
+    expect((MAX_MCP_BODY_BYTES * 3) / 4 / 1024 / 1024).toBe(27);
+    const { call } = await start();
+    const send = (bytes: number) => call("create_draft", { to: ["sam@example.com"], subject: "x", textBody: "x",
+      attachments: [{ filename: "a.bin", mimeType: "application/octet-stream", content: Buffer.alloc(bytes).toString("base64") }] });
+    const limit = 25 * 1024 * 1024;
+    expect(text).toContain("25 MiB for each file");
+    expect((await send(limit))?.isError).toBeFalsy();
+    expect(JSON.stringify(await send(limit + 1))).toContain("too large");
   });
 
   it("a forward without files keeps the inline picture", async () => {
@@ -228,36 +316,130 @@ describe("statements about results", () => {
   });
 });
 
+/**
+ * What the text may say only with a right. Tool names are checked for each line
+ * by the renderer; these are the statements that name no tool. Each pattern must
+ * match the full text or a partial one, so a changed sentence cannot pass unseen.
+ */
+const CLAIMS: [RegExp, string][] = [
+  // Drafts
+  [/as a draft by default|A draft is the default|save a draft by default/, "reply_draft"],
+  [/You can only save a (reply|forward) as a draft/, "reply_draft !reply_send"],
+  [/You cannot save a (reply|forward) as a draft/, "reply_send !reply_draft"],
+  [/cannot save it as a draft/, "send_copy|reply_send !reply_draft"],
+  [/cannot save a new email as a draft/, "send_email !create_draft"],
+  [/^description: Write, format, draft/m, "create_draft"],
+  [/change an existing draft|Change the text of a draft/, "update_draft"],
+  [/to an existing draft|Existing draft \||add another file to a forward/, "update_draft"],
+  [/newest draft ID/, "create_draft|reply_draft"],
+  [/saved as a draft, with its ID/, "reply_draft"],
+  [/Save a draft/, "create_draft|reply_draft"],
+  [/make the same mail again and send that/, "get_email send_email|reply_send"],
+  [/\*\*(Reply|Forward) draft\b/, "reply_send reply_draft|create_draft|update_draft"],
+  // Sending
+  [/Read the answer of each send/, "send_email|reply_send|send_copy"],
+  [/cannot send a new email/, "create_draft|update_draft !send_email"],
+  [/Replies and forwards can be sent/, "reply_send !send_email"],
+  [/send now|sent now/i, "send_email|reply_send"],
+  [/or send a new email/, "send_email"],
+  // Files
+  [/attach a file to [^.]*new email/, "create_draft|send_email"],
+  [/attach a file to [^.]*reply/, "reply_to_email"],
+  [/open, save or download an attachment/, "download_attachment"],
+  [/returns base64 in `content`|download token/, "download_attachment"],
+  // Reading, sorting and undo
+  [/Look in Sent first/, "get_recent_emails"],
+  [/Ask the user to look in Sent/, "!get_recent_emails"],
+  [/count the rest with a new search/, "advanced_search"],
+  [/undo such a change/, "move_email get_email"],
+  [/cannot see the (old marks|folders)/, "move_email !get_email"],
+  // Others
+  [/cannot invite guests/, "create_calendar_event !event_guests"],
+  [/cannot add events/, "!create_calendar_event"],
+  [/cannot add or remove notes/, "!create_memo"],
+];
+
+/** Without a right to save drafts, "draft" may only be about the approval or say that there is none. */
+const DRAFT_WITHOUT_DRAFTS = /cannot save|waits as a draft|the draft is kept|waiting draft|no draft option|has a draft ID|with the ID of the draft|^\| Write \| Drafts,|Trash, Sent and Drafts|a draft was edited|^\| `get_recent_emails` \|/;
+
 describe("rights", () => {
   const categories = [...new Set(Object.values(TOOL_CATEGORIES))];
   const levelSets: (AccessLevel[] | undefined)[] = [undefined, ...Array.from({ length: 8 }, (_, bits) => ACCESS_LEVELS.filter((_level, i) => bits & (1 << i)))];
 
-  it("no text names a tool or a send that the connection does not have", async () => {
-    let checked = 0;
-    for (const role of ["admin", "delegate"]) for (const disabled of [[], ...categories.map((category) => [category])]) {
+  /** Each different set of rights, from all categories, roles, levels and approval modes. */
+  async function everyConnection(): Promise<Map<string, { uses: Uses; visible: ReadonlySet<string>; at: string }>> {
+    const connections = new Map();
+    for (const role of ["admin", "delegate"]) for (let bits = 0; bits < 2 ** categories.length; bits++) {
+      const disabled = categories.filter((_category, i) => bits & (1 << i));
       const config = { users: { [PRIMARY]: { role, disabled_categories: disabled } }, default_role: "delegate", default_disabled_categories: [] };
       _resetCache();
-      for (const SEND_APPROVAL_MODE of ["required", "off"]) for (const levels of levelSets) {
-        const env = { SEND_APPROVAL_MODE, OAUTH_KV: { get: async () => config } } as unknown as Env;
+      for (const levels of levelSets) {
         const grant = { id: "g", userLogin: PRIMARY, levels } as unknown as Grant;
-        const visible = await visibleToolsFor(env, grant);
-        const uses = await usesOf(env, grant, visible);
-        const guidance = await guidanceFor(uses);
-        const files = renderSkills(uses);
-        const at = JSON.stringify({ role, disabled, levels, SEND_APPROVAL_MODE });
-        expect(guidance?.skills.entries.length ?? 0, at).toBe(Object.keys(files).filter((path) => path.endsWith("/SKILL.md")).length);
-        const all = [guidance?.instructions, ...Object.values(files)].join("\n");
-        expect(namedTools(all).filter((tool) => !visible.has(tool)), at).toEqual([]);
-        if (!uses.has("reply_send")) expect(all, at).not.toMatch(/sendImmediately"?: true/);
-        if (!uses.has("event_guests")) expect(all, at).not.toContain('"participants"');
-        if (SEND_APPROVAL_MODE === "off") expect(all, at).not.toMatch(/review link|waits for the user/);
-        // Nothing left over: a caption without its example, or a table head without rows.
-        expect(all.match(/^.*:\n\n(?=[A-Z][^\n]*:\n|## )/m)?.[0], at).toBeUndefined();
-        expect(all, at).not.toMatch(/^\|[-|]+\|\n(?!\|)/m);
-        for (const link of all.matchAll(/the skill `([\w-]+)`/g)) expect(Object.keys(files), at).toContain(`${link[1]}/SKILL.md`);
-        checked++;
+        const keys = new Set<string>();
+        for (const SEND_APPROVAL_MODE of ["required", "client", "off"]) {
+          const env = { SEND_APPROVAL_MODE, OAUTH_KV: { get: async () => config } } as unknown as Env;
+          const visible = await visibleToolsFor(env, grant);
+          const uses = await usesOf(env, grant, visible);
+          const key = [...uses].sort().join(" ");
+          keys.add(key);
+          if (!connections.has(key)) connections.set(key, { uses, visible, at: JSON.stringify({ role, disabled, levels }) });
+        }
+        // The text is the same in each mode, so it must be true in each mode.
+        expect(keys.size).toBe(1);
       }
     }
-    expect(checked).toBeGreaterThan(200);
-  });
+    return connections;
+  }
+
+  it("no text promises what the connection cannot do, for all combinations of rights", async () => {
+    const connections = await everyConnection();
+    expect(connections.size).toBeGreaterThan(500);
+    const matched = new Set<RegExp>();
+    /** Each problem once, with the first connection that has it. */
+    const problems = new Map<string, string>();
+    for (const { uses, visible, at } of connections.values()) {
+      const files = renderSkills(uses);
+      const skills = Object.keys(files);
+      const all = [skills.length ? renderInstructions(uses) : "", ...Object.values(files)].join("\n");
+      const fail = (what: unknown) => { if (!problems.has(String(what))) problems.set(String(what), at); };
+
+      const hidden = namedTools(all).filter((tool) => !visible.has(tool));
+      if (hidden.length) fail(hidden);
+      for (const [claim, right] of CLAIMS) {
+        const text = all.match(claim)?.[0];
+        if (text === undefined) continue;
+        matched.add(claim);
+        if (!holds(right, uses)) fail(`"${text}" needs ${right}`);
+      }
+      if (!holds("create_draft|update_draft|reply_draft", uses)) {
+        const line = all.split("\n").find((entry) => /draft/i.test(entry) && !DRAFT_WITHOUT_DRAFTS.test(entry));
+        if (line) fail(`About drafts: ${line}`);
+      }
+      // "Cannot send" is only true for new mail, or for the one thing that a description is about.
+      const refusal = all.match(/cannot send(?! a new email| it\b).*/i)?.[0];
+      if (refusal) fail(refusal);
+      if (!uses.has("reply_send") && /sendImmediately"?: true/.test(all)) fail("sendImmediately");
+      if (!uses.has("event_guests") && all.includes('"participants"')) fail("participants");
+      // Not only no false claim: what is needed must be there.
+      const sends = holds("send_email|reply_send|send_copy", uses);
+      if (sends !== all.includes("Read the answer of each send, and tell the user exactly that")) fail("rule for the answer of a send");
+      if (holds("create_draft|update_draft|send_email|reply_to_email", uses) && !skills.includes("fastmail-attachments/SKILL.md")) fail("no skill for files");
+      if (holds("create_draft|update_draft|reply_draft", uses) && !all.includes("No tool sends an existing draft")) fail("existing draft");
+      // Nothing left over: a caption without its example, a table head without rows, or a gap in a table.
+      for (const left of [/^.*:\n\n(?=[A-Z][^\n]*:\n|## )/m, /^\|[-|]+\|\n(?!\|)/m, /^\|.*\n\n\|/m, /^description: .*(  | [,.]|\.\.)/m]) {
+        const text = all.match(left)?.[0];
+        if (text) fail(`Left over: ${text}`);
+      }
+      for (const link of all.matchAll(/the skill `([\w-]+)`/g)) if (!skills.includes(`${link[1]}/SKILL.md`)) fail(link[0]);
+    }
+    expect(Object.fromEntries(problems)).toEqual({});
+    expect(CLAIMS.map(([claim]) => claim).filter((claim) => !matched.has(claim)), "claims that no text makes").toEqual([]);
+  }, 60_000);
+
+  it("the server can load the skills of each connection", async () => {
+    for (const { uses, at } of (await everyConnection()).values()) {
+      const count = Object.keys(renderSkills(uses)).filter((path) => path.endsWith("/SKILL.md")).length;
+      expect((await guidanceFor(uses))?.skills.entries.length ?? 0, at).toBe(count);
+    }
+  }, 60_000);
 });

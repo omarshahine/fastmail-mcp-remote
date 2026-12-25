@@ -5,8 +5,8 @@ Fastmail mail, contacts, calendar and memos of the user.
 <!-- if: reply_draft reply_send -->
 - Both save a draft by default. Pass `sendImmediately: true` only when the user asked to send now.
 <!-- end -->
-<!-- if: reply_send|send_email approval -->
-- A send returns a review link. Nothing is sent until the user approves it there. Do not say that it was sent before that.
+<!-- if: reply_send|send_email -->
+- Read the answer of each send and report exactly that: sent, waiting for the approval of the user, or declined. Do not send again before you know.
 <!-- end -->
 - `update_draft` gives the draft a new ID. Use the new one.
 - Start with small lists in `format: "compact"`, then open single emails.

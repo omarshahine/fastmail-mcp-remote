@@ -2,11 +2,13 @@
  * Fits skill text to what one connection may do.
  *
  * The text is advice. It never decides anything: every tool call is still
- * checked in `access-levels.ts`, and a send still needs its approval.
+ * checked in `access-levels.ts`, and the approval mode decides about a send.
  *
- * Two mechanisms:
+ * Three mechanisms:
  * - `<!-- if: a b|c !d -->`, `<!-- else -->`, `<!-- end -->` on lines of their
  *   own. A space means "and", `|` means "or", `!` means "not".
+ * - `[[a b|c: text]]` inside a line, for a claim that needs a right but names no
+ *   tool, such as "add a file to an existing draft".
  * - A line or an example that names a tool which the connection does not see is
  *   left out, so a new line cannot forget the rule.
  */
@@ -14,12 +16,13 @@
 import { TOOL_LEVELS } from "../access-levels";
 
 /** Facts about a connection that are not tool names. */
-export const FLAGS = ["reply_draft", "reply_send", "event_guests", "approval"] as const;
+export const FLAGS = ["reply_draft", "reply_send", "event_guests"] as const;
 
 /** Tool names and flags that are true for a connection, and the names of its skills. */
 export type Uses = ReadonlySet<string>;
 
 const DIRECTIVE = /^<!-- (if: (.+)|else|end) -->$/;
+const CLAIM = /\[\[([^:\]]+): ([^\]]*)\]\]/g;
 const TOOLS = new Set<string>(Object.keys(TOOL_LEVELS));
 const KNOWN = new Set<string>([...TOOLS, ...FLAGS]);
 
@@ -50,7 +53,7 @@ export function applyConditions(text: string, uses: Uses): string {
     }
   }
   if (stack.length > 0) throw new Error("A skill has an if without an end");
-  return out.join("\n");
+  return out.join("\n").replace(CLAIM, (_match, condition: string, claim: string) => (holds(condition, uses) ? claim : ""));
 }
 
 /** Every tool that `text` names in backticks. */

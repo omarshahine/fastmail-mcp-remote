@@ -5,6 +5,8 @@
  *
  *   npm run dev:fake                       # all levels
  *   npm run dev:fake -- --levels read      # a connection that can only read
+ *   npm run dev:fake -- --approval off     # SEND_APPROVAL_MODE
+ *   npm run dev:fake -- --disable SEND,DRAFT   # categories without access
  *
  * GET /state on the second address shows the mailboxes and the JMAP calls.
  */
@@ -24,6 +26,8 @@ const TOKEN = "local-fake-token";
 const { values } = parseArgs({ options: {
   port: { type: "string", default: "8799" },
   levels: { type: "string", default: "read,write,send" },
+  approval: { type: "string", default: "required" },
+  disable: { type: "string", default: "" },
 } });
 const port = Number(values.port);
 
@@ -42,6 +46,7 @@ const worker = new Miniflare(convertV4MiniflareOptions({
   bindings: {
     ACCESS_TEAM_NAME: "example-team", ACCESS_CLIENT_ID: "fake", ACCESS_CLIENT_SECRET: "fake", ALLOWED_USERS: PRIMARY,
     FASTMAIL_API_TOKEN: "fake", ACTION_SIGNING_KEY: "0123456789abcdef".repeat(4), WORKER_URL: `http://127.0.0.1:${port}`,
+    SEND_APPROVAL_MODE: values.approval!,
   },
   outboundService: async (request: any) => {
     const body = ["GET", "HEAD"].includes(request.method) ? undefined : await request.arrayBuffer();
@@ -54,7 +59,7 @@ const levels = values.levels!.split(",");
 const [access, session] = await Promise.all([hashToken(TOKEN), hashToken(`${TOKEN}-session`)]);
 const keys = grantKeys(true);
 const grant = { client_id: "fake-client", user_id: "fake-user", user_login: PRIMARY, scope: "mcp:read mcp:write", levels, created_at: new Date().toISOString() };
-await kv.put("config:permissions", JSON.stringify({ users: { [PRIMARY]: { role: "admin", disabled_categories: [] } }, default_role: "delegate", default_disabled_categories: [] }));
+await kv.put("config:permissions", JSON.stringify({ users: { [PRIMARY]: { role: "admin", disabled_categories: values.disable!.split(",").filter(Boolean) } }, default_role: "delegate", default_disabled_categories: [] }));
 await kv.put(keys.session + session, JSON.stringify({ ...grant, revoked: false }));
 await kv.put(keys.access + access, JSON.stringify({ ...grant, refresh_token_hash: session, expires_at: new Date(Date.now() + 86_400_000).toISOString() }));
 await worker.ready;

@@ -9,6 +9,8 @@ type Json = Record<string, any>;
 const HOST = "https://api.fastmail.com";
 const ACCOUNT = "u-fake";
 export const PRIMARY = "alex@example.com";
+/** Emails from reports@example.com in the archive. */
+export const REPORTS = 130;
 export const PDF = "%PDF-1.4\n%%EOF\n";
 
 interface Email extends Json {
@@ -40,6 +42,8 @@ export class FakeFastmail {
   calls: [string, Json][] = [];
   private blobs = new Map<string, { bytes: Uint8Array; type: string }>();
   private snapshots = new Map<string, Map<string, string[]>>();
+  /** The last created email for each creation id. */
+  private made = new Map<string, string>();
   private counter = 300;
   private state = 0;
 
@@ -74,6 +78,19 @@ export class FakeFastmail {
       from: [address("news@example.com", "Example News")], subject: "Weekly news", keywords: { $seen: true },
       receivedAt: "2026-03-01T07:00:00Z", html: "<h1>Weekly news</h1><p>Nothing happened.</p>",
     });
+    // In two folders, and already read and flagged.
+    seed("M104", "P-inbox", {
+      mailboxIds: { "P-inbox": true, "P-receipts": true }, keywords: { $seen: true, $flagged: true },
+      from: [address("shop@example.com", "Example Shop")], subject: "Receipt 88", receivedAt: "2026-02-27T12:00:00Z",
+      text: "Thank you for your order. You paid 12 USD.",
+    });
+    // More than one page from one sender. Reports 30 and 31 came at the same time, on both sides of the page edge.
+    for (let n = 1; n <= REPORTS; n++) {
+      seed(`R${String(n).padStart(3, "0")}`, "P-archive", {
+        from: [address("reports@example.com", "Example Reports")], subject: `Report ${n}`, keywords: { $seen: true },
+        receivedAt: new Date(Date.UTC(2025, 0, n === 31 ? 30 : n, 6)).toISOString().replace(".000", ""), text: `Report number ${n}.`,
+      });
+    }
     seed("M900", "P-memos", {
       from: [ALEX], to: null, subject: "Weekly news", keywords: { $seen: true, $memo: true },
       inReplyTo: ["m103@mail.example.com"], receivedAt: "2026-03-01T08:00:00Z", text: "Ask Kim if we still need this.",
@@ -200,7 +217,9 @@ export class FakeFastmail {
           .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt)).map((email) => email.id),
       })), args.ids);
       case "EmailSubmission/set": {
-        const { emailId, envelope } = args.create.submission;
+        const { envelope, emailId: reference } = args.create.submission;
+        // `#draft` is the email that the same request made.
+        const emailId = reference.startsWith("#") ? this.made.get(reference.slice(1)) : reference;
         const email = this.emails.get(emailId);
         if (!email) return { notCreated: { submission: { type: "invalidProperties", description: "emailId" } } };
         this.submissions.push({ emailId, envelope });
@@ -297,6 +316,7 @@ export class FakeFastmail {
           text: body(input.textBody, "text/plain"), html: body(input.htmlBody, "text/html"),
           attachments: (input.attachments ?? []).map((part: Json) => ({ ...this.part(part.blobId, part.name), ...part })),
         } as Email);
+        this.made.set(key, id);
         result.created[key] = { id };
       } catch (error) {
         result.notCreated[key] = { type: "invalidProperties", description: String(error) };

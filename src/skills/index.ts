@@ -8,7 +8,6 @@
 
 import { SkillsExtension, memorySkillFiles, type SkillCatalog } from "@modelcontextprotocol/server/ext/skills";
 import { authorizeTool, type Grant } from "../access-levels";
-import { getSendApprovalMode } from "../send-approval";
 import { INSTRUCTIONS, SKILLS } from "./generated";
 import { holds, renderText, type Uses } from "./render";
 
@@ -28,7 +27,6 @@ export async function usesOf(env: Env, grant: Grant, visibleTools: ReadonlySet<s
   if (await allowed("reply_to_email")) uses.add("reply_draft");
   if (await allowed("reply_to_email", { sendImmediately: true })) uses.add("reply_send");
   if (await allowed("create_calendar_event", { participants: [{ email: "guest@example.com" }] })) uses.add("event_guests");
-  if (getSendApprovalMode(env) === "required") uses.add("approval");
   return uses;
 }
 

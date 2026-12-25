@@ -20,7 +20,7 @@ The user chooses the levels when they connect:
 |---|---|
 | Read | Read mail, contacts, calendar and memos |
 | Write | Drafts, read marks, flags, moves, Trash, memos, events without guests |
-| Send | Ask to send mail, and invite guests |
+| Send | Send mail, and invite guests |
 
 The account has its own limits as well. A tool that you may not use is not in your tool list.
 
@@ -28,8 +28,8 @@ The account has its own limits as well. A tool that you may not use is not in yo
 
 1. Do not try the same call again, and do not look for another way around it.
 2. Do the part that is allowed.
-<!-- if: reply_draft !reply_send -->
-3. If only sending is refused, save a draft. The user can send it in Fastmail.
+<!-- if: create_draft|reply_draft -->
+3. If only sending is refused, save a draft with a tool that you have. The user can send it in Fastmail.
 <!-- end -->
 4. Tell the user what is missing. To change the levels, the user connects this server again in the client and ticks the level. The text "for your account" or "delegate accounts" in the answer means that the owner of the server set the limit.
 
