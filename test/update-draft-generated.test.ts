@@ -32,15 +32,23 @@ const OWN: Record<string, [string, string, boolean]> = {
   "pasted attribution": ["OWN1\n\nOn Jan 1, 2026, at 1:00 PM, OWN2 <a@example.com> wrote:\n\nOWN3", "<p>OWN1</p><p>On Jan 1, 2026, at 1:00 PM, OWN2 &lt;a@example.com&gt; wrote:</p><p>OWN3</p>", false],
   "pasted quote": ["OWN1\n\nOn Jan 1, 2026, at 1:00 PM, OWN2 <a@example.com> wrote:\n\n> OWN3\n\nOWN4", "<p>OWN1</p><p>On Jan 1, 2026, at 1:00 PM, OWN2 &lt;a@example.com&gt; wrote:</p><blockquote>OWN3</blockquote><p>OWN4</p>", false],
   "pasted forward": ["OWN1\n\n---------- Forwarded message ----------\nFrom: OWN2\n\nOWN3", "<p>OWN1</p><div>---------- Forwarded message ----------<br>\n<b>From:</b> OWN2<br>\n</div><br><div>OWN3</div>", false],
+  "copied forward heading in the text": ["OWN1\n\n---------- Forwarded message ----------\nFrom: Sam Lee <sam@example.com>\n\nOWN2", "<p>OWN1</p><p>OWN2</p>", false],
   "own quote lines": ["OWN1\n> OWN2\nOWN3", "<p>OWN1</p><blockquote>OWN2</blockquote><p>OWN3</p>", false],
 };
-const FAULTS = ["", "truncated", "missing", "reply header gone", "other attribution", "quote gone from the text", "quote gone from the HTML", "picture without cid", "second text"] as const;
+/** Drafts from other programs, in languages that the server does not know. Only for drafts without another quote. */
+const FOREIGN: Record<string, [string, string, boolean]> = {
+  "foreign heading": ["OWN1\n\nVideresendt melding fra Sam:\n\nQUOTED1", "<p>OWN1</p><p>Videresendt melding fra Sam:</p><p>QUOTED1</p>", false],
+  "foreign dashes": ["OWN1\n\n----- V\u00e4litetty viesti -----\nQUOTED1", "<p>OWN1</p><p>----- V\u00e4litetty viesti -----<br>QUOTED1</p>", false],
+  "foreign headers": ["OWN1\n\nOdes\u00edlatel: Sam <sam@example.com>\nP\u0159edm\u011bt: Plan\n\nQUOTED1", "<p>OWN1</p><p><b>Odes\u00edlatel:</b> Sam &lt;sam@example.com&gt;<br><b>P\u0159edm\u011bt:</b> Plan</p><p>QUOTED1</p>", false],
+};
+const FAULTS = ["CRLF", "mixed line ends", "", "truncated", "missing", "reply header gone", "other attribution", "quote gone from the text", "quote gone from the HTML", "picture without cid", "second text"] as const;
 const INPUTS: Record<string, Record<string, unknown>> = {
   text: { body: "New" },
   Markdown: { body: "New", markdownBody: "**New**" },
   file: { attachments: [FILE] },
   "no quote": { body: "New", excludeQuote: true },
   "other source": { body: "New", replyToEmailId: "M105" },
+  "same sender and minute": { body: "New", replyToEmailId: "M110" },
 };
 
 const words = (value = "", kind: "OWN" | "QUOTED") => [...new Set(value.match(new RegExp(`${kind}\\d+`, "g")) ?? [])].sort();
@@ -57,13 +65,14 @@ describe("update_draft, generated drafts", () => {
     const fastmail = new FakeFastmail();
     // Only one other email: each draft is compared with the complete mailbox.
     for (const id of [...fastmail.emails.keys()]) if (!["M101", "M105"].includes(id)) fastmail.emails.delete(id);
+    fastmail.emails.set("M110", { ...structuredClone(fastmail.emails.get("M101")!), id: "M110", messageId: ["m110@mail.example.com"], text: "Other", html: "<p>Other</p>" });
     const worker = await makeWorker({ fastmail });
     const { access_token } = await connect(worker, ["write"]);
     const call = async (tool: string, args: Record<string, unknown>): Promise<string> => (await callTool(worker, access_token, tool, args)).content[0].text;
     const count = { changed: 0, refused: 0 };
 
     for (const level of base === "none" ? [0] : LEVELS) for (const sourceHtml of base === "none" ? [true] : [true, false])
-    for (const [own, [ownText, ownHtml, normalOwn]] of Object.entries(OWN)) for (const fault of FAULTS) {
+    for (const [own, [ownText, ownHtml, normalOwn]] of Object.entries(base === "none" ? { ...OWN, ...FOREIGN } : OWN)) for (const fault of FAULTS) {
       const source = fastmail.emails.get("M101")!;
       const { text, html } = thread(level);
       Object.assign(source, { text, html: sourceHtml ? html : undefined });
@@ -81,6 +90,10 @@ describe("update_draft, generated drafts", () => {
       if (fault === "other attribution" && template.html) template.html = template.html.replace(/Sam Lee &lt;/g, "Lee Sam &lt;");
       if (fault === "quote gone from the text" && template.text && base !== "none") template.text = template.text.slice(0, quoteAt(template.text));
       if (fault === "quote gone from the HTML" && template.html && base !== "none") template.html = template.html.slice(0, quoteAt(template.html));
+      if (fault === "CRLF" || fault === "mixed line ends") for (const key of ["text", "html"] as const) {
+        let n = 0;
+        if (template[key]) template[key] = template[key]!.replace(/\n/g, () => (fault === "CRLF" || n++ % 2 ? "\r\n" : "\n"));
+      }
       const list = (first: string | undefined, other: string | undefined) => (first !== undefined ? [first] : [other!]).map((id) => ({ partId: id, type: id === "text" ? "text/plain" : "text/html" }));
       const lists = { textBody: list(template.text && "text", "html"), htmlBody: list(template.html && "html", "text") } as Record<string, any[]>;
       const values: Record<string, any> = { text: { value: template.text }, html: { value: template.html } };
@@ -108,12 +121,14 @@ describe("update_draft, generated drafts", () => {
           expect([...fastmail.emails], name).toEqual(before);
           // Normal drafts with a quote of this server are not refused. A quote needs its plain text.
           const known = base === "none" || (body !== "html" && !(body === "plain" && base === "forward" && level > 0));
-          const normal = known && normalOwn && ["", "reply header gone"].includes(fault) && !(input === "other source" && base !== "none");
+          const normal = known && normalOwn && ["", "reply header gone", "CRLF", "mixed line ends"].includes(fault) && !("replyToEmailId" in args && base !== "none");
           expect(normal, `${name} ${answer}`).toBe(false);
           fastmail.emails.delete("D-old");
           continue;
         }
         count.changed++;
+        // Another email is never taken as the source of the quote that is there.
+        if ("replyToEmailId" in args) expect((old as Record<string, unknown>).inReplyTo ?? [], name).toEqual([]);
         const draft = fastmail.emails.get(newId)!;
         fastmail.emails.delete(newId);
         expect([...fastmail.emails], name).toEqual(before.filter(([id]) => id !== "D-old"));
@@ -135,7 +150,7 @@ describe("update_draft, generated drafts", () => {
         const preserved = /preserved beneath/.test(answer);
         // A quote in the form of this server that the user pasted into a draft without another
         // quote is the quote of that draft. Nothing of it goes, and the answer says that it is kept.
-        const pasted = preserved && oldQuoted.length === 0 && ["pasted quote", "pasted forward"].includes(own);
+        const pasted = preserved && oldQuoted.length === 0 && ["pasted quote", "pasted forward", "copied forward heading in the text"].includes(own);
         if (pasted) {
           expect(words(draft.text, "OWN"), name).toEqual(words(old.text, "OWN").slice(1));
           expect(words(draft.html, "OWN"), name).toEqual(words(old.text, "OWN").slice(1));
@@ -148,7 +163,7 @@ describe("update_draft, generated drafts", () => {
           expect(oldQuoted.length, name).toBeGreaterThan(0);
           expect(kept, name).toEqual([oldQuoted, oldQuoted]);
           expect(old.text!.endsWith(draft.text!.slice(3)), name).toBe(true);
-          if (old.html) expect(old.html.endsWith(draft.html!.slice(draft.html!.indexOf("\n<br><br>\n"))), name).toBe(true);
+          if (old.html) expect(old.html.endsWith(draft.html!.slice(draft.html!.search(/\r?\n<br><br>\r?\n/))), name).toBe(true);
         } else {
           expect(kept, name).toEqual([[], []]);
           expect(answer, name).toContain("The complete old text was replaced");

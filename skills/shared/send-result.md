@@ -7,5 +7,6 @@
 | `declined` or `expired` | Not sent, the draft is kept | It was not sent. Send again only when the user asks for it. |
 | `being processed`, `uncertain`, a timeout or an unclear error | Not known. The mail can still go out | It is not known. Do not send again. |
 
+- **Tell the user each `Warning` in the answer,** also when the mail was not sent. A part of the original is missing in the message, or can be wrong.
 - If such a mail is in Sent, it was sent. If it is not there, that proves nothing.
 - While a mail waits for approval, do not send a changed version. The user declines the first one before that.

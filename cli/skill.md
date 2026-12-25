@@ -97,6 +97,7 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Qu
 | `declined` or `expired` | Not sent, the draft is kept | It was not sent. Send again only when the user asks for it. |
 | `being processed`, `uncertain`, a timeout or an unclear error | Not known. The mail can still go out | It is not known. Do not send again. |
 
+- **Tell the user each `Warning` in the answer,** also when the mail was not sent. A part of the original is missing in the message, or can be wrong.
 - If such a mail is in Sent, it was sent. If it is not there, that proves nothing.
 - While a mail waits for approval, do not send a changed version. The user declines the first one before that.
 <!-- /shared -->
@@ -113,7 +114,7 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Qu
 - **`fastmail email update-draft <draftId>` replaces the whole message, and the draft ID changes.** Use the new ID from the answer for each later step.
 - **Read the draft first,** and pass the complete new message with only your change in it.
 - **Leave out the quoted original and the forwarded message.** The one in the draft stays as it is, also when the user made it shorter. The answer says `Quoted original preserved` or `Forwarded message preserved`.
-- **If the answer says `was not changed`,** the old draft is still there. It is not certain where the message ends and the quote begins, for example after a change in Fastmail, or in a reply without a quote. The user makes the change in Fastmail. If Fastmail gives the text of the draft only in part, that is the only way.
+- **If the answer says `was not changed`,** the old draft is still there. It is not certain where the message ends and the quote begins, for example after a change in Fastmail, in a reply without a quote, or in a new text with lines such as `Phone:` or `Address:`. The user makes the change in Fastmail. If Fastmail gives the text of the draft only in part, that is the only way.
 - **`--no-quote` replaces the complete old text, with the quoted or forwarded message.** Use it only when the user wants that quote removed, or after the answer `was not changed`, when you read the complete draft and it has no quote. Do not use it in the first try.
 - **Pass the text in `--markdown` too,** or the draft loses its formatting. If the answer has a `Warning`, tell the user.
 - **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, and a draft with colors, fonts or pictures in the text (`fastmail email <id> --raw` shows them). Do not make a new draft in its place.

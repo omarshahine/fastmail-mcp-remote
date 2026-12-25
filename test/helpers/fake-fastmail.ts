@@ -369,7 +369,7 @@ export class FakeFastmail {
         for (const list of [input.from, input.to, input.cc, input.bcc]) {
           for (const { email } of list ?? []) if (!/^[^\s<>@]+@[^\s<>@]+$/.test(email)) throw new Error(`invalid address ${email}`);
         }
-        const parent = [...this.emails.values()].find((email) => input.inReplyTo?.includes(email.messageId[0]));
+        const parent = [...this.emails.values()].find((email) => input.inReplyTo?.includes(email.messageId?.[0] as string));
         this.emails.set(id, {
           id, threadId: parent?.threadId ?? `T-${id}`, mailboxIds: input.mailboxIds, keywords: input.keywords ?? {},
           from: input.from, to: input.to, cc: input.cc, bcc: input.bcc, replyTo: input.replyTo ?? null, subject: input.subject,

@@ -39,7 +39,7 @@ import {
   type SendApprovalRecord,
   type SendApprovalRequestState,
 } from "./send-approval";
-import { canRebuild, editWarnings, escapeHtml, findQuote, forwardBlock, oneSpace, plainDiv, quotedPre, readDraftBody, readSourceBody, replyQuoteHtml, type SourceProblem } from "./draft-body";
+import { canRebuild, editWarnings, escapeHtml, findQuote, forwardBlock, plainDiv, quotedPre, readDraftBody, readSourceBody, replyQuoteHtml, shownPictures, type SourceProblem } from "./draft-body";
 import { inlineReplyApprovalEnabled, isInlineReplyEligible } from "./inline-approval";
 import { executeApprovedSend } from "./send-execution";
 import { attachmentFilename } from "./attachment-filename";
@@ -246,8 +246,9 @@ function approvalResult(record: SendApprovalRecord, url: string): ToolResult {
     reviewUrl: url,
     draftId: record.draftId,
     inlineApproval: record.inlineApproval === true,
+    ...(record.warnings && { warnings: record.warnings }),
   };
-  const text = (value: string): ToolResult => ({ content: [{ type: "text", text: value }], structuredContent });
+  const text = (value: string): ToolResult => ({ content: [{ type: "text", text: withWarnings(value, record.warnings) }], structuredContent });
   if (record.status === "sent") {
     return text(`Email sent successfully. Submission ID: ${record.submissionId || "unknown"}`);
   }
@@ -271,12 +272,17 @@ function approvalResult(record: SendApprovalRecord, url: string): ToolResult {
  * Apps) renders these as a saved draft, a completed send or an error instead
  * of reporting a missing approval.
  */
-function draftResult(text: string, draftId: string): ToolResult {
-  return { content: [{ type: "text", text }], structuredContent: { draftId, status: "draft" } };
+function draftResult(text: string, draftId: string, warnings: string[] = []): ToolResult {
+  return { content: [{ type: "text", text: withWarnings(text, warnings) }], structuredContent: { draftId, status: "draft", ...(warnings.length > 0 && { warnings }) } };
 }
 
-function sentResult(text: string): ToolResult {
-  return { content: [{ type: "text", text }], structuredContent: { status: "sent" } };
+/** `warnings` say what is different in the content of the message. They are fixed text of this server. */
+function withWarnings(text: string, warnings: string[] = []): string {
+  return [text, ...warnings].join("\n");
+}
+
+function sentResult(text: string, warnings: string[] = []): ToolResult {
+  return { content: [{ type: "text", text: withWarnings(text, warnings) }], structuredContent: { status: "sent", ...(warnings.length > 0 && { warnings }) } };
 }
 
 function sendToolError(text: string): ToolResult {
@@ -324,7 +330,7 @@ async function requestModernApproval(
   return inputRequired({
     inputRequests: {
       approval: inputRequired.elicitUrl({
-        message: `Review and approve ${record.toolName.replaceAll("_", " ")}`,
+        message: withWarnings(`Review and approve ${record.toolName.replaceAll("_", " ")}`, record.warnings),
         url,
       }),
     },
@@ -375,8 +381,9 @@ async function prepareSendApproval(
   extra: any,
   toolName: SendApprovalRecord["toolName"],
   draftId: string,
-  options: { inlineApprovalEnabled?: boolean } = {},
+  options: { inlineApprovalEnabled?: boolean; warnings?: string[] } = {},
 ): Promise<any> {
+  const warnings = options.warnings ?? [];
   const currentUser = ctx.getCurrentUser();
   if (!currentUser) throw new Error("Authenticated user is unavailable");
   const client = ctx.getJmapClient();
@@ -387,6 +394,7 @@ async function prepareSendApproval(
   const payloadDigest = await digestSendSnapshot(snapshot);
   const inlineApproval =
     toolName === "reply_to_email" &&
+    warnings.length === 0 &&
     options.inlineApprovalEnabled === true &&
     inlineReplyApprovalEnabled(ctx.env) &&
     (await isInlineReplyEligible(client, snapshot));
@@ -397,6 +405,7 @@ async function prepareSendApproval(
     draftId,
     payloadDigest,
     ...(inlineApproval ? { inlineApproval } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
   });
   const url = approvalUrl(ctx.env, record.id);
 
@@ -422,7 +431,7 @@ function requiresServerApproval(ctx: ToolContext): boolean {
  * button. `update_draft` later finds this quote in the draft with `findQuote` and
  * keeps it; it uses this function only to add a quote to a draft that has none.
  */
-function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: string; attribution: string; problem: SourceProblem } {
+function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: string; problem: SourceProblem } {
   const originalFrom = original.from?.[0];
   const senderName = originalFrom?.name || originalFrom?.email || "Unknown";
   const senderEmail = originalFrom?.email || "";
@@ -442,15 +451,15 @@ function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: stri
   const { text, html, problem } = readSourceBody(original);
   const attribution = `On ${dateStr}, at ${timeStr}, ${senderName} <${senderEmail}> wrote:`;
   const quotedText = `\n\n${attribution}\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`;
-  return { quotedText, quotedHtml: replyQuoteHtml(attribution, html ?? quotedPre(text)), attribution, problem };
+  return { quotedText, quotedHtml: replyQuoteHtml(attribution, html ?? quotedPre(text)), problem };
 }
 
 /** For an answer about a message whose original could not be read in full. */
-function originalWarning(problem: SourceProblem): string {
-  if (!problem) return "";
-  return problem === "missing"
-    ? "\nWarning: Fastmail did not give the complete text of the original email, so a part of it is missing in this message. Compare it with the original."
-    : "\nWarning: Fastmail could not read some characters of the original email, so they can be wrong in this message.";
+function originalWarnings(problem: SourceProblem): string[] {
+  if (!problem) return [];
+  return [problem === "missing"
+    ? "Warning: Fastmail did not give the complete text of the original email, so a part of it is missing in this message. Compare it with the original."
+    : "Warning: Fastmail could not read some characters of the original email, so they can be wrong in this message."];
 }
 
 function assertSendable(problem: SourceProblem): void {
@@ -866,12 +875,13 @@ export function registerAllTools(
 
         try {
           const client = ctx.getJmapClient();
+          const warnings: string[] = [];
           if (requiresServerApproval(ctx)) {
-            const draftId = await client.createCopyDraft({ emailId, to, cc, bcc, from });
-            return await prepareSendApproval(ctx, extra, "send_copy", draftId);
+            const draftId = await client.createCopyDraft({ emailId, to, cc, bcc, from }, warnings);
+            return await prepareSendApproval(ctx, extra, "send_copy", draftId, { warnings });
           }
-          const submissionId = await client.sendCopy({ emailId, to, cc, bcc, from });
-          return sentResult(`Copy sent successfully. Submission ID: ${submissionId}\nOriginal email: ${emailId}\nRecipients: ${[...to, ...(cc || []), ...(bcc || [])].join(", ")}`);
+          const submissionId = await client.sendCopy({ emailId, to, cc, bcc, from }, warnings);
+          return sentResult(`Copy sent successfully. Submission ID: ${submissionId}\nOriginal email: ${emailId}\nRecipients: ${[...to, ...(cc || []), ...(bcc || [])].join(", ")}`, warnings);
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
           return sendToolError(`Failed to send copy: ${errorMessage}`);
@@ -1046,17 +1056,20 @@ export function registerAllTools(
               const draftId = await client.createDraft(reply);
               return await prepareSendApproval(ctx, extra, "reply_to_email", draftId, {
                 inlineApprovalEnabled: server.inlineApprovalEnabled,
+                warnings: originalWarnings(problem),
               });
             }
             const submissionId = await client.sendEmail(reply);
             return sentResult(
-              `Reply sent successfully. Submission ID: ${submissionId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}${originalWarning(problem)}`,
+              `Reply sent successfully. Submission ID: ${submissionId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}`,
+              originalWarnings(problem),
             );
           } else {
             const draftId = await client.createDraft(reply);
             return draftResult(
-              `Reply draft created successfully. Draft ID: ${draftId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}\nSubject: ${subject}${originalWarning(problem)}`,
+              `Reply draft created successfully. Draft ID: ${draftId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}\nSubject: ${subject}`,
               draftId,
+              originalWarnings(problem),
             );
           }
         } catch (error) {
@@ -1134,8 +1147,9 @@ export function registerAllTools(
 
           // Inline images referenced by cid: in the body must always travel with it.
           const allFiles = forwardedAttachments(original);
+          const shown = shownPictures(forwardHtml);
           const existingAttachments = allFiles.filter(
-            (att: any) => includeAttachments || (att.cid && att.disposition === "inline"),
+            (att: any) => includeAttachments || (att.cid && (att.disposition === "inline" || shown.has(att.cid))),
           );
 
           const inBody = new Set([...(original.textBody ?? []), ...(original.htmlBody ?? [])].map((part: any) => part.blobId));
@@ -1152,19 +1166,23 @@ export function registerAllTools(
             existingAttachments,
             references: references.length > 0 ? references : undefined,
           };
-          const summary = `To: ${to.join(", ")}${cc?.length ? `\nCC: ${cc.join(", ")}` : ""}${bcc?.length ? `\nBCC: ${bcc.join(", ")}` : ""}\nSubject: ${subject}\nAttachments: ${existingAttachments.length}${leftOut > 0 ? `\nWarning: ${leftOut} picture(s) or other media that stood between or after the text were left out, because includeAttachments is false.` : ""}`;
+          const summary = `To: ${to.join(", ")}${cc?.length ? `\nCC: ${cc.join(", ")}` : ""}${bcc?.length ? `\nBCC: ${bcc.join(", ")}` : ""}\nSubject: ${subject}\nAttachments: ${existingAttachments.length}`;
+          const warnings = [
+            ...(leftOut > 0 ? [`Warning: ${leftOut} picture(s) or other media that stood between or after the text were left out, because includeAttachments is false.`] : []),
+            ...originalWarnings(problem),
+          ];
 
           if (sendImmediately) {
             if (requiresServerApproval(ctx)) {
               const draftId = await client.createDraft(message);
-              return await prepareSendApproval(ctx, extra, "forward_email", draftId);
+              return await prepareSendApproval(ctx, extra, "forward_email", draftId, { warnings });
             }
             const submissionId = await client.sendEmail(message);
-            return sentResult(`Forward sent successfully. Submission ID: ${submissionId}\n${summary}${originalWarning(problem)}`);
+            return sentResult(`Forward sent successfully. Submission ID: ${submissionId}\n${summary}`, warnings);
           }
 
           const draftId = await client.createDraft(message);
-          return draftResult(`Forward draft created successfully. Draft ID: ${draftId}\n${summary}${originalWarning(problem)}`, draftId);
+          return draftResult(`Forward draft created successfully. Draft ID: ${draftId}\n${summary}`, draftId, warnings);
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
           return sendToolError(`Failed to forward email: ${errorMessage}`);
@@ -1329,7 +1347,7 @@ export function registerAllTools(
   if (shouldRegister("update_draft")) {
     server.tool(
       "update_draft",
-      "Edit the message of an existing draft, or add files to it, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. To ONLY add files, pass `attachments` without `body`: the message stays as it is, or nothing is changed if it cannot be kept exactly. For a reply or forward draft, provide only your message text: the quoted original or forwarded message that is in the draft now stays beneath it, unchanged. If it is not certain where the message ends and a quote begins (for example, after a change in another mail app, or in a reply draft without a quote), nothing is changed and the answer says so. Only messages in Drafts can be edited.",
+      "Edit the message of an existing draft, or add files to it, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. To ONLY add files, pass `attachments` without `body`: the message stays as it is, or nothing is changed if it cannot be kept exactly. For a reply or forward draft, provide only your message text: the quoted original or forwarded message that is in the draft now stays beneath it, unchanged. If it is not certain where the message ends and a quote begins (for example, after a change in another mail app, in a reply draft without a quote, or in a text with lines that look like the heading of a forward), nothing is changed and the answer says so. Only messages in Drafts can be edited.",
       {
         draftId: z.string().describe("ID of the draft to edit."),
         body: z.string().optional().describe("The new message body (plain text). It replaces the whole message; for a reply or forward draft, provide only your message, without the quote. Leave it out to only add attachments and keep the message. Required with markdownBody or htmlBody."),
@@ -1342,7 +1360,7 @@ export function registerAllTools(
         replyToEmailId: z
           .string()
           .optional()
-          .describe("Only for a draft that is not a reply and has no quote: ID of the email whose complete text is added as the quoted original beneath your message. A quote from this email that is already in the draft is kept as it is. If the draft has another quote, nothing is changed."),
+          .describe("Only for a draft that is not a reply and has no quote: ID of the email whose complete text is added as the quoted original beneath your message. A quote that is already in the draft is kept as it is, if the message IDs show that it comes from this email. In all other cases nothing is changed."),
         excludeQuote: z
           .boolean()
           .default(false)
@@ -1417,10 +1435,12 @@ export function registerAllTools(
           } else {
             if (replyToEmailId) {
               const named = await source(replyToEmailId);
-              const same = quote.kind === "reply"
-                && (named.messageId?.some((id: string) => draft.inReplyTo?.includes(id)) || oneSpace(buildReplyQuotes(named).attribution) === oneSpace(quote.names));
-              if (!same) {
-                throw new Error(`${unchanged} It already has a quoted or forwarded message, and it is not certain that this comes from email ${replyToEmailId}. Leave out replyToEmailId to keep the one that is there, or make a new reply to that email. The user can also edit the draft in Fastmail.`);
+              // Only the message IDs prove it. The same sender can write two emails in one minute.
+              const known = quote.kind === "reply" && draft.inReplyTo?.length > 0 && named.messageId?.length > 0;
+              if (!known || !named.messageId.some((id: string) => draft.inReplyTo.includes(id))) {
+                throw new Error(`${unchanged} It already has a quoted or forwarded message, and ${known
+                  ? `the draft replies to another email than ${replyToEmailId}`
+                  : `there is no message ID that shows if this comes from email ${replyToEmailId}`}. Leave out replyToEmailId to keep the one that is there, or make a new reply to that email. The user can also edit the draft in Fastmail.`);
               }
             }
             ({ text: quotedText, html: quotedHtml, head } = quote);

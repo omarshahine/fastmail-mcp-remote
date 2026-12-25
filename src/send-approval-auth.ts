@@ -77,6 +77,7 @@ function page(title: string, body: string, status = 200): Response {
     .approve { background: linear-gradient(180deg, #1877ec, #0961ce); color: white; box-shadow: 0 5px 14px rgba(9, 97, 206, .24); }
     .decline { border: 1px solid #d4dbe2; background: white; color: #394552; }
     .status { padding: 14px; border-radius: 10px; background: #edf5ff; }
+    .warning { margin: 14px 0 0; padding: 12px 14px; border: 1px solid #f0c9a7; border-radius: 10px; background: #fff7ef; color: #8b4c16; }
     @media (prefers-color-scheme: dark) {
       body { background: radial-gradient(circle at 50% -10%, #182b42 0, #10161d 42%, #0c1117 100%); color: #e9eef3; }
       .shell { background: #171e26; border-color: #35404b; }
@@ -88,6 +89,7 @@ function page(title: string, body: string, status = 200): Response {
       .decline { background: #252d36; border-color: #45515d; color: #e9eef3; }
       .source, summary { color: #bec7d0; }
       .status { background: #1d334d; }
+      .warning { background: #39291c; border-color: #68472d; color: #f3c69d; }
     }
     @media (max-width: 620px) {
       main { width: min(100% - 20px, 880px); margin-top: 20px; }
@@ -192,6 +194,7 @@ export function renderSendApprovalReview(
       <header class="header">
         <h1>Ready to send?</h1>
         <p class="helper">Check the recipients and message below.</p>
+        ${(record.warnings ?? []).map((warning) => `<p class="warning" role="alert">${escapeHtml(warning)}</p>`).join("")}
         <div class="decision-bar">
           <div class="expires">Approval expires ${timeLeft} after you opened this page</div>
           <form class="actions" method="post" action="/approve/send/${encodeURIComponent(record.id)}">

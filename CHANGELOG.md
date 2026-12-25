@@ -31,7 +31,14 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ends and a quote begins, or if the text is not complete, the draft is not changed.
   This is also so for a reply draft without a quote: pass `excludeQuote: true` with the
   complete text. `replyToEmailId` adds a quote only to a draft that is not a reply and
-  has none, and it does not replace a quote from another email.
+  has none, and it does not replace a quote. Only message IDs show that a quote comes
+  from that email. A forward in another language, or a text that only looks like one,
+  is not changed either.
+- A send that waits for approval says what is different in the message, for example a
+  picture that was left out: in the answer, the question of the client, the review page
+  and the review card. Such a reply needs the review page.
+- `forward_email` without files keeps a picture that the HTML shows, also when the
+  original has it as a file. `send_copy` is refused if Fastmail gives only a part of the text.
 - `reply_to_email`, `forward_email` and `update_draft` quote all texts of the original,
   for example before and after a picture. Before, it was only the first one. If Fastmail
   does not give the complete text, the answer says so, and nothing is sent directly.

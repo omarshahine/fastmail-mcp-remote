@@ -1196,7 +1196,7 @@ export class JmapClient {
     cc?: string[];
     bcc?: string[];
     from?: string;
-  }): Promise<string> {
+  }, warnings: string[] = []): Promise<string> {
     const session = await this.getSession();
 
     const identities = await this.getIdentities();
@@ -1247,6 +1247,13 @@ export class JmapClient {
     }
     if (Object.values(source.bodyValues || {}).some((value: any) => value?.isTruncated === true)) {
       throw new Error('Source email body is too large to copy safely; no draft was created');
+    }
+    const sourceText = [...(source.textBody || []), ...(source.htmlBody || [])].filter((part: any) => !isMediaPart(part));
+    if (sourceText.some((part: any) => typeof source.bodyValues?.[part.partId]?.value !== 'string')) {
+      throw new Error('Fastmail did not give the complete text of the source email; no draft was created');
+    }
+    if (sourceText.some((part: any) => source.bodyValues[part.partId].isEncodingProblem === true)) {
+      warnings.push('Warning: Fastmail could not read some characters of the original email, so they can be wrong in this copy.');
     }
 
     // Find the Drafts mailbox
@@ -1319,8 +1326,8 @@ export class JmapClient {
     cc?: string[];
     bcc?: string[];
     from?: string;
-  }): Promise<string> {
-    const draftId = await this.createCopyDraft(params);
+  }, warnings: string[] = []): Promise<string> {
+    const draftId = await this.createCopyDraft(params, warnings);
     return this.submitDraft(draftId);
   }
 

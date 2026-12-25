@@ -5,8 +5,8 @@
  * `update_draft` deletes the old draft, so this module fails closed. A place counts
  * as the boundary only if `reply_to_email` or `forward_email` wrote it, if it is the
  * only one, and if the plain text and the HTML name the same message there. "none"
- * needs a complete body without any sign of a reply. All else is "unclear", and then
- * the caller must not edit.
+ * needs a complete body without any sign of a quote, a forward or a reply, in any
+ * language. All else is "unclear", and then the caller must not edit.
  *
  * The quote always comes from the draft and never from the source email, because the
  * user may have shortened it, and the source may be gone.
@@ -22,7 +22,39 @@ const ATTRIBUTION = /^On (?:[A-Z][a-z]{2} \d{1,2}, \d{4}, at \d{1,2}:\d{2}\s[AP]
 /** Lines that begin a quote or a forward in this or another mail program. */
 const ANY_BOUNDARY = /^(On\b.*\bwrote:|-{2,}\s*(forwarded|original) message\s*-{2,}|begin forwarded message:)$/i;
 /** Other signs of a quote, in plain text or HTML. */
-const QUOTE_SIGNS = /<blockquote|^[ \t]*>|\btype\s*=\s*["']?cite|\b(?:class|id)\s*=\s*["']?[^"'<>]{0,200}(?:quote|cite|rplyfwd)|\bwrote:[ \t]*(?:<|$)|^[ \t*]*From:.*(?:\r?\n[ \t]*){1,2}\*?(?:Sent|Date|To|Subject):/im;
+const QUOTE_SIGNS = /<blockquote|^[ \t]*[>\u203a\u00bb\uff1e]|\btype\s*=\s*["']?cite|\b(?:class|id)\s*=\s*["']?[^"'<>]{0,200}(?:quote|cite|rplyfwd)|\bwrote:[ \t]*(?:<|$)/im;
+/**
+ * The subject of a reply or a forward: English, German, French, Spanish, Portuguese,
+ * Italian, Dutch, the Nordic languages, Polish, Czech, Turkish, Chinese and others.
+ */
+const SUBJECT_PREFIX = /^\s*(?:\[[^\]]*\]\s*)?(?:re|fwd?|aw|antw|wg|tr|rv|enc|res|rif|r|i|sv|vs|vb|vl|doorst|odp|pd|ynt|ilt|\u0130lt|\u56de\u590d|\u56de\u8986|\u7b54\u590d|\u8f6c\u53d1|\u8f49\u5bc4|\u8f49\u767c)(?:\s*\[\d+\])?\s*[:\uff1a]/iu;
+/** "---- Any words" or the long line of Outlook. The end is checked alone, so that a long line stays fast. */
+const DASHED_START = /^[-\u2013\u2014_=]{3,}\s*[^\s\u2013\u2014_=-]|^[-_=]{20,}$/;
+const DASHED_BOTH = [/^[-\u2013\u2014_=]{2,}\s*[^\s\u2013\u2014_=-]/, /[-\u2013\u2014_=]{2}$/];
+const LIST_ITEM = /^(?:[-*+\u2022\u2023\u25e6\u2013]|\(?\w{1,3}[.)])\s/;
+const SALUTATION = /^(?:dear|hi|hello|hey|good (?:morning|afternoon|evening))\b/i;
+const HEADER_LINE = /^[*_]{0,2}\p{L}[\p{L}\p{M} .'-]{0,30}[*_]{0,2}\s?[:\uff1a](?!\/\/)[*_]{0,2}\s*\S/u;
+const ADDRESS_OR_DATE = /\S@\S|\b\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b|(?:^|\D)(?:19|20)\d\d(?:\D|$)|\b\d{1,2}[:.]\d{2}\b/;
+
+/**
+ * Signs in the form of the text, for a quote or a forward in a language that is not
+ * known here. A normal message can have them too. Then the caller must say that the
+ * complete text can go, and nothing is lost.
+ */
+function looksForwarded(text: string): boolean {
+  const lines = text.split(/\r\n|\n|\r/).map((line, at) => ({ value: line.trim(), at })).filter((line) => line.value);
+  const isHeader = (i: number) => HEADER_LINE.test(lines[i]?.value ?? "");
+  return lines.some(({ value, at }, i) => {
+    if (DASHED_START.test(value) || DASHED_BOTH.every((pattern) => pattern.test(value))) return true;
+    const next = lines[i + 1];
+    if (!next) return false;
+    // Two header lines without an empty line between them, or three.
+    if (isHeader(i) && isHeader(i + 1) && (next.at === at + 1 || isHeader(i + 2))
+      && ADDRESS_OR_DATE.test([value, next.value, isHeader(i + 2) ? lines[i + 2].value : ""].join("\n"))) return true;
+    // A heading, and then the text that it names. A list after it is the user's own.
+    return /[:\uff1a][*_]{0,2}$/.test(value) && !LIST_ITEM.test(next.value) && !(i === 0 && SALUTATION.test(value));
+  });
+}
 
 const PLAIN_WRAPPER = /<div style="white-space: pre-wrap;">/g;
 const FORMATTING = /<(a|b|strong|i|em|u|s|del|h[1-6]|ul|ol|table|blockquote|pre|code|img|hr)\b/i;
@@ -80,6 +112,13 @@ export const plainDiv = (text: string) => `<div style="white-space: pre-wrap;">$
 const isMedia = (part: any) => /^(image|audio|video)\//i.test(part.type ?? "");
 const isType = (part: any, type: string) => (part.type ?? "").toLowerCase() === type;
 
+/** The pictures that this HTML shows. */
+export function shownPictures(html: string): Set<string> {
+  return new Set([...html.matchAll(/\bcid:([^"'\s>)]+)/gi)].flatMap(([, cid]) => {
+    try { return [decodeHtml(cid), decodeURIComponent(decodeHtml(cid))]; } catch { return [decodeHtml(cid)]; }
+  }));
+}
+
 /** true: Fastmail gave the full text of this part. */
 function isReadable(email: any, part: any): boolean {
   const body = email.bodyValues?.[part.partId];
@@ -131,13 +170,15 @@ export function readDraftBody(draft: any): DraftBody {
   const find = (type: string) => texts.flat().find((part) => isType(part, type));
   const read = (part: any): string | undefined => part && draft.bodyValues?.[part.partId]?.value;
   const html = read(find("text/html"));
+  const shown = shownPictures(html ?? "");
+  const partIds = (type: string) => new Set(texts.flat().filter((part) => isType(part, type)).map((part) => part.partId));
   const media = new Map(lists.flat().filter(isMedia).map((part) => [part.partId ?? part.blobId, part]));
   return {
     text: read(find("text/plain")),
     html,
     readable: texts.flat().every((part) => (isType(part, "text/plain") || isType(part, "text/html")) && isReadable(draft, part)),
-    single: texts.every((list) => list.length <= 1),
-    looseMedia: [...media.values()].filter((part) => !part.cid || !html?.includes(`cid:${part.cid}`)).length,
+    single: texts.every((list) => list.length <= 1) && partIds("text/plain").size <= 1 && partIds("text/html").size <= 1,
+    looseMedia: [...media.values()].filter((part) => !part.cid || !shown.has(part.cid)).length,
   };
 }
 
@@ -155,8 +196,13 @@ interface Boundary {
   start: number;
 }
 
+interface TextBoundary extends Boundary {
+  /** Where the quoted or forwarded text begins, after the attribution or the header lines. */
+  bodyAt: number;
+}
+
 /** Every line at the top level that could begin a quote. null: not in the form that this server writes. */
-function textBoundaries(text: string): (Boundary | null)[] {
+function textBoundaries(text: string): (TextBoundary | null)[] {
   const lines: { value: string; start: number }[] = [];
   let at = 0;
   for (const value of text.split(/\r\n|\n|\r/)) {
@@ -165,7 +211,7 @@ function textBoundaries(text: string): (Boundary | null)[] {
     at += text.startsWith("\r\n", at) ? 2 : 1;
   }
   const line = (i: number) => lines[i]?.value.trim() ?? "";
-  const found: (Boundary | null)[] = [];
+  const found: (TextBoundary | null)[] = [];
   for (let i = 0; i < lines.length; i++) {
     // Mail programs break a long attribution line.
     if (!ANY_BOUNDARY.test(line(i))) {
@@ -178,18 +224,20 @@ function textBoundaries(text: string): (Boundary | null)[] {
     if (line(i - 1) !== "") found.push(null);
     else if (ATTRIBUTION.test(line(i))) {
       while (end < lines.length && line(end) === "") end++;
-      found.push(line(end).startsWith(">") ? { kind: "reply", names: line(i), start } : null);
+      found.push(line(end).startsWith(">") ? { kind: "reply", names: line(i), start, bodyAt: lines[end].start } : null);
     } else if (line(i) === FORWARD_SEPARATOR) {
       while (FORWARD_HEADER.test(lines[end]?.value ?? "")) end++;
       const headers = lines.slice(i + 1, end).map(({ value }) => value);
-      found.push(headers.length > 0 && line(end) === "" ? { kind: "forward", names: headers.join("\n"), start } : null);
+      found.push(headers.length > 0 && line(end) === "" ? { kind: "forward", names: headers.join("\n"), start, bodyAt: lines[end + 1]?.start ?? text.length } : null);
     } else found.push(null);
   }
   return found;
 }
 
 const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
-const RAW = new Set(["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes", "noscript"]);
+const RAW = new Set(["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]);
+/** Elements that begin a new line. */
+const BLOCK = new Set(["address", "article", "blockquote", "center", "dd", "div", "dl", "dt", "fieldset", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "ol", "p", "pre", "section", "table", "tr", "ul"]);
 
 interface HtmlBoundary extends Boundary {
   /** Not inside another element, except html and body. */
@@ -199,20 +247,35 @@ interface HtmlBoundary extends Boundary {
 }
 
 /**
- * The places in the HTML that have the structure that this server writes. Attribute
- * order, quotes and white space may differ. null: the HTML is broken.
+ * Reads the HTML one time. `boundaries`: the places that have the structure that this
+ * server writes; attribute order, quotes and white space may differ. `text`: the lines
+ * that the HTML shows, with "> " before each line in a blockquote, as in plain text.
+ * null: the HTML is broken.
  */
-function htmlBoundaries(html: string): HtmlBoundary[] | null {
+function readHtml(html: string): { boundaries: HtmlBoundary[]; text: string } | null {
   const found: HtmlBoundary[] = [];
   const open: string[] = [];
+  const pre: number[] = [];
+  const lines: string[] = [""];
+  const newLine = () => { if (lines[lines.length - 1]) lines.push(""); };
+  const show = (value: string) => {
+    const quoted = (count.get("blockquote") ?? 0) > 0 ? "> " : "";
+    const parts = decodeHtml(pre.length > 0 ? value : value.replace(/\s+/g, " ")).split(pre.length > 0 ? /\r\n|\n|\r/ : /(?!)/);
+    parts.forEach((part, i) => {
+      if (i > 0) lines.push("");
+      if (part.trim() || lines[lines.length - 1]) lines[lines.length - 1] += (lines[lines.length - 1] ? "" : quoted) + part;
+    });
+  };
   const count = new Map<string, number>();
   let bodyStart = 0;
+  let shownTo = 0;
   let at = 0;
   while ((at = html.indexOf("<", at)) !== -1) {
     if (html.startsWith("<!--", at)) {
-      const end = html.indexOf("-->", at + 4);
-      if (end === -1) return null;
-      at = end + 3;
+      show(html.slice(shownTo, at));
+      const end = matchAt(/<!---?>|-->|--!>/g, html, at);
+      if (!end) return null;
+      shownTo = at = end.index + end[0].length;
       continue;
     }
     const name = /^<\/?([a-z][a-z0-9:-]*)/i.exec(html.slice(at, at + 60))?.[1].toLowerCase();
@@ -223,11 +286,20 @@ function htmlBoundaries(html: string): HtmlBoundary[] | null {
     }
     if (end >= html.length) return null;
     end++;
+    show(html.slice(shownTo, at));
+    shownTo = end;
     if (!name) { at = end; continue; }
+    if (name === "br") lines.push("");
+    else if (BLOCK.has(name)) newLine();
+    else if (name === "td" || name === "th") show(" ");
     const tag = html.slice(at, end);
     if (tag[1] === "/") {
       // Close all that is open in it. A tag that closes nothing is ignored, as browsers do.
-      if (count.get(name)) for (let last; last !== name;) { last = open.pop()!; count.set(last, count.get(last)! - 1); }
+      if (count.get(name)) for (let last; last !== name;) {
+        last = open.pop()!;
+        count.set(last, count.get(last)! - 1);
+        if (pre[pre.length - 1] === open.length) pre.pop();
+      }
     } else {
       if (name === "div") {
         const boundary = boundaryAt(html, tag, at, end);
@@ -237,16 +309,21 @@ function htmlBoundaries(html: string): HtmlBoundary[] | null {
       if (RAW.has(name)) {
         const close = matchAt(new RegExp(`</${name}\\b`, "gi"), html, end);
         if (!close) return null;
-        at = close.index;
+        // These show their text.
+        if (name === "xmp" || name === "textarea") { pre.push(open.length); show(html.slice(end, close.index)); pre.pop(); }
+        shownTo = at = close.index;
         open.push(name);
         count.set(name, (count.get(name) ?? 0) + 1);
         continue;
       }
+      if (name === "pre" || /\sstyle\s*=[^>]*white-space\s*:\s*(?:pre|break-spaces)/i.test(tag)) pre.push(open.length);
+      if (name === "li") show("- ");
       if (!VOID.has(name)) { open.push(name); count.set(name, (count.get(name) ?? 0) + 1); }
     }
     at = end;
   }
-  return found;
+  show(html.slice(shownTo));
+  return { boundaries: found, text: lines.join("\n") };
 }
 
 function matchAt(pattern: RegExp, value: string, at: number): RegExpExecArray | null {
@@ -281,52 +358,56 @@ function sameNames(kind: Boundary["kind"], inHtml: string, inText: string): bool
   return (!inHtml.includes("<") && oneSpace(decodeHtml(inHtml)) === oneSpace(inText)) || oneSpace(inHtml) === oneSpace(unescaped);
 }
 
-/** The lines of text that the HTML shows. */
-function htmlLines(html: string): string {
-  return decodeHtml(html.replace(/<(?:br|\/?(?:div|p|li|h[1-6]|tr|td|pre|blockquote))\b[^<>]*>/gi, "\n").replace(/<[^<>]*>/g, ""));
+/** How many lines at the top level have the heading of this server. In a forward, the forwarded email can have more. */
+function ownHeadings(text: string): number {
+  return text.split(/\r\n|\n|\r/).filter((line) => line.trim() === FORWARD_SEPARATOR || ATTRIBUTION.test(line.trim())).length;
 }
 
 export type Quote =
   | { kind: "none" }
   | { kind: "unclear"; reason: "unreadable" | "parts" | "quote" }
   /** `head` is the start of the HTML document, if there is one. `message` is the HTML that the edit replaces. */
-  | { kind: "reply" | "forward"; names: string; text: string; html: string; head: string; message: string };
+  | { kind: "reply" | "forward"; text: string; html: string; head: string; message: string };
 
 export function findQuote(draft: any, body: DraftBody = readDraftBody(draft)): Quote {
   if (!body.readable) return { kind: "unclear", reason: "unreadable" };
   if (!body.single) return { kind: "unclear", reason: "parts" };
   const text = body.text ?? "";
   const html = body.html ?? "";
-  const quote = text ? matchQuote(text, html) : null;
+  const shown = readHtml(html);
+  if (!shown) return { kind: "unclear", reason: "quote" };
+  const quote = text ? matchQuote(text, html, shown) : null;
   if (quote) return quote;
 
-  const signs = draft.inReplyTo?.length > 0 || draft.references?.length > 0
-    || [text, html, htmlLines(html)].some((value) => QUOTE_SIGNS.test(value) || textBoundaries(value).length > 0);
+  const signs = draft.inReplyTo?.length > 0 || draft.references?.length > 0 || SUBJECT_PREFIX.test(draft.subject ?? "")
+    || QUOTE_SIGNS.test(html)
+    || [text, shown.text].some((value) => QUOTE_SIGNS.test(value) || textBoundaries(value).length > 0 || looksForwarded(value));
   return signs ? { kind: "unclear", reason: "quote" } : { kind: "none" };
 }
 
-function matchQuote(text: string, html: string): Quote | null {
+function matchQuote(text: string, html: string, shown: { boundaries: HtmlBoundary[]; text: string }): Quote | null {
   const [first, ...others] = textBoundaries(text);
   if (!first) return null;
   // Each line of a quoted reply begins with ">". A forwarded text does not have that, so it
   // can have boundaries of its own, and only the HTML can show that they are inside.
   if (others.length > 0 && (first.kind === "reply" || !html)) return null;
   const kept = text.slice(first.start);
-  if (!html) return { ...first, text: kept, html: textQuoteAsHtml(first, kept), head: "", message: "" };
+  if (!html) return { kind: first.kind, text: kept, html: textQuoteAsHtml(first, text.slice(first.bodyAt)), head: "", message: "" };
 
-  const inHtml = htmlBoundaries(html);
-  if (!inHtml?.length) return null;
-  const [outer, ...inner] = inHtml;
-  if (!outer.top || inner.some((boundary) => boundary.top)) return null;
+  // A heading that the user copied into one of the two bodies is one more there.
+  if (first.kind === "reply" ? textBoundaries(shown.text).length !== 1 : ownHeadings(text) !== ownHeadings(shown.text)) return null;
+  if (others.some((other) => other?.names === first.names)) return null;
+  const [outer, ...inner] = shown.boundaries;
+  if (!outer?.top || inner.some((boundary) => boundary.top)) return null;
   if (outer.kind !== first.kind || !sameNames(first.kind, outer.names, first.names)) return null;
   const message = html.slice(outer.bodyStart, outer.start);
-  if (textBoundaries(htmlLines(message)).length > 0 || /\btype\s*=\s*["']?cite|gmail_quote|moz-cite/i.test(message)) return null;
-  return { kind: first.kind, names: first.names, text: kept, html: html.slice(outer.start), head: html.slice(0, outer.bodyStart), message };
+  const messageText = readHtml(message)?.text;
+  if (messageText === undefined || textBoundaries(messageText).length > 0 || /\btype\s*=\s*["']?cite|gmail_quote|moz-cite/i.test(message)) return null;
+  return { kind: first.kind, text: kept, html: html.slice(outer.start), head: html.slice(0, outer.bodyStart), message };
 }
 
 /** For a draft that has only plain text. */
-function textQuoteAsHtml({ kind, names }: Boundary, kept: string): string {
-  const rest = kept.slice(kept.indexOf(names) + names.length).trimStart();
+function textQuoteAsHtml({ kind, names }: Boundary, rest: string): string {
   if (kind === "reply") return replyQuoteHtml(names, quotedPre(rest));
   const headers = names.split("\n").map((line) => line.match(FORWARD_HEADER)!.slice(1, 3) as [string, string]);
   return forwardBlock(headers, "", plainDiv(rest)).html;
@@ -343,8 +424,8 @@ export function editWarnings(options: { body: DraftBody; quote: Quote; newHtml: 
   } else if (rich === "markdown" && OWN_STYLES.test(oldMessage)) {
     warnings.push("Warning: the old message had styles of its own, such as colors or fonts. The new one does not have them.");
   }
-  const pictures = new Set([...html.matchAll(/\bcid:([^"'\s>)]+)/gi)].map((match) => match[1]));
-  const lost = [...pictures].filter((cid) => !newHtml.includes(`cid:${cid}`)).length;
+  const kept = shownPictures(newHtml);
+  const lost = [...shownPictures(html)].filter((cid) => !kept.has(cid)).length;
   if (lost > 0) warnings.push(`Warning: ${lost} picture(s) of the old text are no longer in the text. They are still attached to the draft.`);
   if (body.looseMedia > 0) {
     warnings.push(`Warning: ${body.looseMedia} picture(s) or other media stood between or after the text. They are still attached to the draft, but their place in the message can be different.`);

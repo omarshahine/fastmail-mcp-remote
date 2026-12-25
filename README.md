@@ -243,11 +243,12 @@ Replies with attachments use the browser review page when send approval is requi
 
 Use `update_draft` with the current draft ID and your complete revised message. It returns a new draft ID. For replies and forwards, provide your own message text. The quoted or forwarded message that is in the draft stays beneath it, unchanged, also when you made it shorter or deleted the original email.
 
-The tool changes the text only if it is certain where your message ends and the quote begins, or if the draft has no sign of a quote or reply. In all other cases it changes nothing and says so:
+The tool changes the text only if it is certain where your message ends and the quote begins, or if the draft has no sign of a quote, a forward or a reply in any language. In all other cases it changes nothing and says so:
 
 - Another mail app saved the draft, so the quote looks different.
 - It is a reply draft without a quote.
-- Your message has a second quote, or a line such as "On ... wrote:".
+- Your message has a second quote, a copied forward heading, or a line such as "On ... wrote:".
+- A new draft has lines that look like a quote or forward: a subject with "Fwd:" or "WG:", a line of dashes with text in it, a line that ends with ":" and then text that is not a list, or lines such as "Phone: ..." and "Email: ..." together with an address or a date.
 - The draft has only HTML and a quote, or it has several texts, for example around a picture.
 - Fastmail did not give the complete text.
 
@@ -261,7 +262,7 @@ To only add files, leave out `body`: the message stays as it is. If the draft ha
 | `body` | string | optional | Revised message in plain text. Leave it out to only add files. |
 | `htmlBody` / `markdownBody` | string | optional | Formatted message body. Markdown takes precedence. |
 | `attachments` | array | optional | Additional files with `filename`, `mimeType`, and base64-encoded `content` (max 25 MB per file). Existing attachments are kept. |
-| `replyToEmailId` | string | optional | Only for a draft that is not a reply and has no quote: the email whose complete text is added as the quote. If the draft has a quote from another email, nothing is changed. |
+| `replyToEmailId` | string | optional | Only for a draft that is not a reply and has no quote: the email whose complete text is added as the quote. A quote that is in the draft is kept if the message IDs show that it comes from this email. In all other cases nothing is changed. |
 | `excludeQuote` | boolean | `false` | Replace the complete old text, with any quoted or forwarded message in it |
 
 ### Forwarding Emails
@@ -425,7 +426,7 @@ With `SEND_APPROVAL_MODE=required`, `send_email`, `send_copy`, and immediate rep
 
 1. Creates a Fastmail draft containing the exact recipients, subject, body, and attachments.
 2. Stores a ten-minute approval bound to the user, the connection and a digest of that draft.
-3. Opens an authenticated review page through MCP URL elicitation when the client supports it, or returns the review URL in the tool result.
+3. Opens an authenticated review page through MCP URL elicitation when the client supports it, or returns the review URL in the tool result. If a part of the original is missing or could not be read, the answer, the question of the client, the page and the review card say so.
 4. After approval, re-checks the user, the connection, its Send level, the account config and the draft digest, and then submits the draft once. Declined and expired approvals leave the draft unsent.
 
 The server never asks for this approval with a form elicitation, because an agent can answer a form. A client's "accept" of the URL only means that it opened the page.

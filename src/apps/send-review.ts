@@ -30,6 +30,8 @@ export interface SendReviewView {
   subject: string;
   /** Sanitized, script-free preview document for a sandboxed iframe; "" when the draft is gone or the right to send it. */
   previewDocument: string;
+  /** What is different in the content of the message. Fixed text of this server. */
+  warnings: string[];
   /** True for a pending approval marked inline-eligible at creation while INLINE_REPLY_APPROVAL is on. */
   canApproveInline: boolean;
 }
@@ -59,6 +61,7 @@ export async function buildSendReviewView(
     bcc: [],
     subject: "",
     previewDocument: "",
+    warnings: record.warnings ?? [],
     canApproveInline:
       options.inlineApprovalEnabled === true &&
       record.inlineApproval === true &&
@@ -100,6 +103,7 @@ const BODY = `
   .subject { font-weight: 600; font-size: 15px; margin: 0; }
   iframe { width: 100%; height: 320px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
   .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .warning { color: var(--danger); margin: 0; white-space: pre-line; }
   [hidden] { display: none !important; }
 </style>
 <div class="card">
@@ -108,6 +112,7 @@ const BODY = `
     <span id="status" class="badge" data-status="loading">Loading</span>
   </div>
   <p id="message" class="muted">Waiting for the draft...</p>
+  <p id="warnings" class="warning" role="alert" hidden></p>
   <dl id="fields" class="fields" hidden>
     <dt>From</dt><dd id="from"></dd>
     <dt>To</dt><dd id="to"></dd>
@@ -176,6 +181,11 @@ ${UNMARK_SCRIPT}
     show("message", !!text);
   };
 
+  var setWarnings = function (warnings) {
+    $("warnings").textContent = (warnings || []).join("\\n");
+    show("warnings", !!warnings && warnings.length > 0);
+  };
+
   var renderContent = function (view) {
     if (rendered || !view.previewDocument) return;
     rendered = true;
@@ -201,6 +211,7 @@ ${UNMARK_SCRIPT}
 
   var apply = function (view) {
     current = view;
+    setWarnings(view.warnings);
     renderContent(view);
     var status = view.status;
     // The store marks a lapsed approval expired on its next read; show it now.
@@ -315,6 +326,7 @@ ${UNMARK_SCRIPT}
       settle("error", "Error", resultText(result) || "The email could not be prepared.");
       return;
     }
+    setWarnings(data && data.warnings);
     if (data && typeof data.approvalId !== "string" && data.status === "draft") {
       settle("draft", "Draft", "Saved as draft. Nothing was sent.");
       return;
