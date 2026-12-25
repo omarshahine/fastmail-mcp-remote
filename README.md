@@ -104,7 +104,7 @@ cli/
 - `get_email` - Get a specific email by ID (includes threading: messageId, inReplyTo, references, threadId)
 - `send_email` - Send an email (supports attachments and reply threading)
 - `create_draft` - Create a draft email (supports attachments and reply threading)
-- `update_draft` - Edit an existing draft's body and optionally add files. The replacement draft gets a new ID and keeps existing attachments and the reply quote.
+- `update_draft` - Edit an existing draft's body, or only add files. The replacement draft gets a new ID and keeps existing attachments and the quoted or forwarded message that is in the draft.
 - `reply_to_email` - Reply to an email with automatic threading, quoting, and optional file attachments
 - `forward_email` - Forward an email with a standard forwarded-message header, the original body, and its attachments (like Fastmail's forward button)
 - `search_emails` - Search emails
@@ -130,6 +130,26 @@ cli/
 - `generate_email_action_urls` - Generate HMAC-signed URLs for email archive/delete actions (24h expiry, single-use)
 - `ui_get_send_review` - App-only: data for the send review card (recipients, subject, sanitized preview, approval status). Hosts that honor MCP Apps visibility hide it from the model; other hosts may show it. Its results are datamarked either way. Never registered on Code Mode
 - `ui_get_email_view` - App-only: data for the email reader (headers, read and flag state, sanitized previews for one email or a whole thread, archive mailbox). Hosts that honor MCP Apps visibility hide it from the model; other hosts may show it. Its results are datamarked either way. Never registered on Code Mode
+
+### Skills
+
+`/mcp` also serves [Agent Skills](https://agentskills.io/) with the MCP skills extension (`io.modelcontextprotocol/skills`). They teach a model how to use the tools well: when to use which one, complete examples, limits, and what to do after an error.
+
+| Skill | What it covers |
+|---|---|
+| `fastmail-reply-forward` | Reply, reply all, forward and send a copy, as a draft first |
+| `fastmail-write-format` | New email, Markdown and HTML, sender, editing a draft |
+| `fastmail-attachments` | Add files to an email or an existing draft, list and download files |
+| `fastmail-search-read` | Find and read email and threads, and see what is new |
+| `fastmail-sort-cleanup` | Read marks, flags, moves, Trash and bulk changes |
+| `fastmail-calendar` | See and add events |
+| `fastmail-contacts` | Look up people |
+| `fastmail-memos` | Private notes on an email |
+| `fastmail-account-access` | What a connection may do, and what to do after "Permission denied" |
+
+- **The text fits the connection.** It names only tools that the connection can use, so a connection without Send is not told to send. The text is advice: each call is still checked, and the send approval mode of the server still applies.
+- **Clients without skills support** get a short `instructions` text with the most important rules and the addresses of the skills, which they can open as normal resources. Their tools do not change.
+- Code Mode (`/mcp/code`) serves no skills.
 
 ### MCP Request Limits
 
@@ -221,16 +241,32 @@ Replies with attachments use the browser review page when send approval is requi
 
 ### Editing Drafts
 
-Use `update_draft` with the current draft ID and your revised message. It returns a new draft ID. For replies and forwards, provide your own message text and the tool appends the quote automatically.
+Use `update_draft` with the current draft ID and your complete revised message. It returns a new draft ID. For replies and forwards, provide your own message text. The quoted or forwarded message that is in the draft stays beneath it, unchanged, also when you made it shorter or deleted the original email.
+
+The tool changes the text only if it is certain where your message ends and the quote begins, or if the draft has no sign of a quote, a forward or a reply in any language. In all other cases it changes nothing and says so:
+
+- Another mail app saved the draft, so the quote looks different.
+- It is a reply draft without a quote.
+- Your message has a second quote, lines with ">", a forward heading (also a line of dashes with text, or "From: ..." and "Subject: ..." lines), or a line such as "On ... wrote:".
+- A new draft, or another draft without a quote, has lines that only look like a quote or forward: a line of dashes, a line that ends with ":" and then text or a list, or lines such as "Phone: ..." and "Email: ..." together with an address or a date. Above a recognized quote, such lines are fine and the quote stays.
+- A new draft has a subject such as "Fwd: ..." or "WG: ...".
+- The draft has only HTML and a quote, or it has several texts, for example around a picture.
+- Fastmail did not give the complete text.
+
+Then edit the draft in Fastmail. If the complete old text can go, pass the complete new text with `excludeQuote: true` (not for the last case).
+
+The rules can miss a quote in a form that nobody thought of. So after each change of the text, the answer has the complete old text that was replaced, marked as data, and it can be put back. A connection that cannot read mail does not get this text. In Code Mode, a draft with a very long old text is not changed, because the answer would be cut.
+
+To only add files, leave out `body`: the message stays as it is. If the draft has a picture that is not part of its HTML, or several texts, add the file in Fastmail.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `draftId` | string | required | ID of the draft to edit |
-| `body` | string | required | Revised message in plain text |
+| `body` | string | optional | Revised message in plain text. Leave it out to only add files. |
 | `htmlBody` / `markdownBody` | string | optional | Formatted message body. Markdown takes precedence. |
 | `attachments` | array | optional | Additional files with `filename`, `mimeType`, and base64-encoded `content` (max 25 MB per file). Existing attachments are kept. |
-| `replyToEmailId` | string | optional | Source email for the reply quote. Defaults to lookup via the draft's In-Reply-To header. |
-| `excludeQuote` | boolean | `false` | Omit the quoted or forwarded message |
+| `replyToEmailId` | string | optional | Only for a draft that is not a reply and has no quote: the email whose complete text is added as the quote. A quote that is in the draft is kept if the message IDs show that it comes from this email. In all other cases nothing is changed. |
+| `excludeQuote` | boolean | `false` | Replace the complete old text, with any quoted or forwarded message in it |
 
 ### Forwarding Emails
 
@@ -253,13 +289,13 @@ The `forward_email` tool forwards a message the way a mail client does. Don't re
 | `cc` / `bcc` | string[] | optional | Additional recipients |
 | `body` / `htmlBody` / `markdownBody` | string | optional | Your note above the forwarded message |
 | `from` | string | optional | Sender identity |
-| `includeAttachments` | boolean | `true` | Forward the original's file attachments (inline images are always kept) |
+| `includeAttachments` | boolean | `true` | Forward the original's file attachments (only pictures that the text displays are kept) |
 | `sendImmediately` | boolean | `false` | Send (through the approval flow) vs create draft |
 
 **What it handles automatically:**
 - **Subject**: Adds "Fwd:" unless it already starts with Fwd:/Fw:
 - **Header**: A `---------- Forwarded message ----------` block with From, Date, Subject, To and Cc, one per line
-- **Body**: The original HTML and text parts, carried over unchanged
+- **Body**: All HTML and text parts of the original. If Fastmail does not give the complete text, the answer says so, and nothing is sent directly.
 - **Attachments**: Re-referenced by blob ID, no re-upload
 - **Editing**: `update_draft` on a forward draft keeps the forwarded block beneath your new note
 
@@ -393,7 +429,7 @@ With `SEND_APPROVAL_MODE=required`, `send_email`, `send_copy`, and immediate rep
 
 1. Creates a Fastmail draft containing the exact recipients, subject, body, and attachments.
 2. Stores a ten-minute approval bound to the user, the connection and a digest of that draft.
-3. Opens an authenticated review page through MCP URL elicitation when the client supports it, or returns the review URL in the tool result.
+3. Opens an authenticated review page through MCP URL elicitation when the client supports it, or returns the review URL in the tool result. If a part of the original is missing or could not be read, the answer, the question of the client, the page and the review card say so.
 4. After approval, re-checks the user, the connection, its Send level, the account config and the draft digest, and then submits the draft once. Declined and expired approvals leave the draft unsent.
 
 The server never asks for this approval with a form elicitation, because an agent can answer a form. A client's "accept" of the URL only means that it opened the page.

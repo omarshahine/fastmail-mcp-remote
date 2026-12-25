@@ -18,10 +18,42 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them after a rollback.
 - Sign-in, the access screen and the send review page are bound to the browser
   that started them, and the Access sign-in uses a nonce.
+- Nine skills on `/mcp` with the MCP skills extension, and a short `instructions`
+  text for clients without it. Both name only tools that the connection can use.
+- `npm run dev:fake` runs the Worker with a fake Fastmail, without an account.
 - `check_function_availability`, `fastmail auth` and `fastmail permissions` show
   the levels of the connection.
 
+### Fixed
+- `update_draft` keeps the quoted original that is in the draft. Before, it built the
+  quote again from the source email: text that the user had taken out came back, and
+  the quote was lost when the source was gone. If it is not certain where the message
+  ends and a quote begins, or if the text is not complete, the draft is not changed.
+  This is also so for a reply draft without a quote: pass `excludeQuote: true` with the
+  complete text. `replyToEmailId` adds a quote only to a draft that is not a reply and
+  has none, and it does not replace a quote. Only message IDs show that a quote comes
+  from that email. A forward in another language, or a text that only looks like one,
+  is not changed either.
+- A send that waits for approval says what is different in the message, for example a
+  picture that was left out: in the answer, the question of the client, the review page
+  and the review card. Such a reply needs the review page.
+- After each change of a draft text, the answer of `update_draft` has the complete old
+  text that was replaced, if the connection can read mail.
+- `forward_email` without files keeps only pictures that the HTML displays, also when the
+  original has them as files. A file that is only linked is left out. `send_copy` is refused if Fastmail gives only a part of the text.
+- `reply_to_email`, `forward_email` and `update_draft` quote all texts of the original,
+  for example before and after a picture. Before, it was only the first one. If Fastmail
+  does not give the complete text, the answer says so, and nothing is sent directly.
+- Header values are treated as text in HTML quotes.
+- `update_draft` keeps the Reply-To address of a draft, and warns when formatting or
+  pictures in the text are lost.
+- `fastmail updates` says when its list is not complete.
+
 ### Changed
+- `update_draft` can add files without `body`. The message then stays as it is, or the draft is not changed.
+- MCP packages: client and server 2.6.0, sdk 1.32.2, agents 0.38.1.
+- The CLI and OpenClaw skills take the shared rules for replies, forwards, draft
+  edits, sending and safety from `skills/shared/`.
 - `INLINE_REPLY_APPROVAL` is now off by default, and `on` no longer turns it on.
   The server cannot tell a click in the review card from a call by the model, so
   every reply goes through the review page. `trust-client` turns it back on.

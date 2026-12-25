@@ -11,6 +11,7 @@ import app from "../../src/index";
 import { OAuthCodeStore } from "../../src/oauth-code-store";
 import { generateCodeChallenge } from "../../src/oauth-utils";
 import { _resetCache } from "../../src/permissions";
+import type { FakeFastmail } from "./fake-fastmail";
 import { approvalNamespace, MemoryState } from "./approval-store";
 
 export const ORIGIN = "https://worker.example";
@@ -69,7 +70,7 @@ export interface AccessOptions {
   unsigned?: boolean;
 }
 
-export async function makeWorker(options: { role?: "admin" | "delegate"; disabled?: string[]; vars?: Record<string, string> } = {}) {
+export async function makeWorker(options: { role?: "admin" | "delegate"; disabled?: string[]; vars?: Record<string, string>; fastmail?: FakeFastmail } = {}) {
   const kv = memoryKv();
   const setAccount = (role: "admin" | "delegate", disabled: string[] = []) => kv.store.set("config:permissions", JSON.stringify({
     users: { [OWNER]: { role, disabled_categories: disabled } }, default_role: "delegate", default_disabled_categories: [],
@@ -121,6 +122,7 @@ export async function makeWorker(options: { role?: "admin" | "delegate"; disable
       return valid ? Response.json({ id_token: await idToken(asked) }) : new Response("invalid_grant", { status: 400 });
     }
     if (url.startsWith("https://attachments.example/")) return new Response("file");
+    if (options.fastmail) return options.fastmail.fetch(new Request(url, init));
     throw new Error(`Unexpected request to ${url}`);
   }));
 

@@ -21,6 +21,7 @@ import { verifyAction, nonceKey } from "./action-urls";
 import { FastmailAuth } from "./fastmail-auth";
 import { JmapClient } from "./jmap-client";
 import { registerAllTools, buildToolContext } from "./tools";
+import { guidanceFor, usesOf, type Guidance } from "./skills";
 import { clientSupportsApps, clientSupportsInlineApproval, createFastmailMcpServer, createMcpRequestStateCodec } from "./mcp-server";
 import {
   handleSendApprovalCallback,
@@ -234,7 +235,7 @@ app.post("/mcp/code", async (c) => {
     { name: "Fastmail MCP", version: "1.0.0" },
     { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS },
   );
-  const ctx = buildToolContext(c.env, grant, undefined, true);
+  const ctx = { ...buildToolContext(c.env, grant, undefined, true), shortAnswers: true };
   registerAllTools(upstreamServer, ctx, visibleTools);
 
   // Wrap with search+execute Code Mode: ~1,000 tokens instead of every operation schema
@@ -257,6 +258,16 @@ app.post("/mcp/code", async (c) => {
 // Mcp-Session-Id) go through the agents stateless legacy lane, which blocks
 // server-to-client requests. Those clients advertise no URL elicitation, so
 // send approval falls back to the approval URL in the tool result text.
+
+/** Skills are advice, so a problem with them must never stop the tools. */
+async function guidanceOf(env: Env, grant: Grant, visibleTools: Set<string>): Promise<Guidance | undefined> {
+  try {
+    return await guidanceFor(await usesOf(env, grant, visibleTools));
+  } catch (error) {
+    console.error("Serving without skills:", error);
+    return undefined;
+  }
+}
 
 /**
  * Validate the Bearer token, compute the user's visible tools, and serve the
@@ -300,6 +311,7 @@ async function handleMcp(c: Context<{ Bindings: Env }>): Promise<Response> {
   const requestStateCodec = createMcpRequestStateCodec(c.env, grant);
   const apps = clientSupportsApps(parsedBody, isLegacy);
   const inlineApproval = inlineReplyApprovalEnabled(c.env) && clientSupportsInlineApproval(parsedBody, isLegacy);
+  const guidance = await guidanceOf(c.env, grant, visibleTools);
   const handler = createMcpHandler(() => createFastmailMcpServer({
     env: c.env,
     grant,
@@ -307,6 +319,7 @@ async function handleMcp(c: Context<{ Bindings: Env }>): Promise<Response> {
     requestStateCodec,
     apps,
     inlineApproval,
+    guidance,
   }), {
     route: "/mcp",
     legacy: "stateless",

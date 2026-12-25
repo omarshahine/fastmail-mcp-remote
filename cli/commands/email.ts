@@ -328,12 +328,12 @@ export function registerEmailCommands(
 
   email
     .command("update-draft <draftId>")
-    .description("Edit an existing draft's body (creates a replacement — the draft ID changes)")
+    .description("Edit the text of an existing draft (creates a replacement, so the draft ID changes)")
     .requiredOption("--body <text>", "New message body (plain text)")
     .option("--html <text>", "New HTML body")
     .option("--markdown <text>", "New Markdown body")
-    .option("--reply-to <emailId>", "For reply drafts: source email ID to regenerate the quoted original")
-    .option("--no-quote", "Exclude quoted original (body becomes the entire draft)")
+    .option("--reply-to <emailId>", "Only for a draft that is not a reply and has no quote: ID of the email whose complete text is added as the quote")
+    .option("--no-quote", "Replace the complete old text, with any quoted or forwarded message in it")
     .option("--dry-run", "Preview what would be updated without updating")
     .action(async (draftId, opts) => {
       validateIds(draftId, "draft ID");

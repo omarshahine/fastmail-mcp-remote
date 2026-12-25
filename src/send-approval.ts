@@ -48,6 +48,8 @@ export interface SendApprovalRecord {
   expiresAt: string;
   /** Set once at creation: a low-risk reply the review card may approve inline. */
   inlineApproval?: boolean;
+  /** What is different in the content of this message. Every view of the approval shows them. Fixed text, no mail content. */
+  warnings?: string[];
   claimId?: string;
   cleanupAt?: string;
   submissionId?: string;

@@ -175,7 +175,6 @@ describe("update_draft on a forward draft", () => {
   function editClient(draft: any) {
     return {
       getEmailById: vi.fn().mockResolvedValue(draft),
-      getEmailByMessageId: vi.fn(),
       updateDraft: vi.fn().mockResolvedValue("draft-fwd-2"),
     };
   }
@@ -187,7 +186,7 @@ describe("update_draft on a forward draft", () => {
     const client = editClient(draft);
     const result = await registeredTools(client).get("update_draft")!({ draftId: "draft-fwd", body: "New note", excludeQuote: false }, {});
 
-    expect(client.getEmailByMessageId).not.toHaveBeenCalled();
+    expect(client.getEmailById).toHaveBeenCalledExactlyOnceWith("draft-fwd");
     const update = client.updateDraft.mock.calls[0][0];
     expect(update.textBody).toBe("New note" + draft.bodyValues.t.value.slice("Old note".length));
     expect(update.textBody).not.toContain("Old note");

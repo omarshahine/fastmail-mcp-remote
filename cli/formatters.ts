@@ -444,6 +444,13 @@ export function formatInboxUpdates(updates: any): string {
     lines.push(`State: ${compactScalar(updates.queryState)}`);
   }
 
+  if (updates.isFullQuery) {
+    lines.push("Newest emails, not only changes: the state token was missing or too old.");
+    if (updates.total > (updates.added?.length ?? 0)) {
+      lines.push(`NOT COMPLETE: ${updates.added?.length ?? 0} of ${updates.total} emails. Later calls will not report the others.`);
+    }
+  }
+
   if (updates.added?.length) {
     lines.push("");
     lines.push(`Added (${updates.added.length}):`);
@@ -455,7 +462,7 @@ export function formatInboxUpdates(updates: any): string {
     lines.push(`Removed: ${updates.removed.map(compactScalar).join(", ")}`);
   }
 
-  if (!updates.added?.length && !updates.removed?.length) {
+  if (!updates.added?.length && !updates.removed?.length && !updates.isFullQuery) {
     lines.push("No changes since last check.");
   }
 

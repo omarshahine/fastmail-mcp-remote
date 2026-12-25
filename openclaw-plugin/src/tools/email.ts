@@ -254,7 +254,7 @@ export function registerEmailTools(api: PluginApi, cli: string) {
         htmlBody: { type: "string", description: "HTML note" },
         markdownBody: { type: "string", description: "Markdown note" },
         from: { type: "string", description: "Sender address" },
-        includeAttachments: { type: "boolean", default: true, description: "Forward the original's file attachments" },
+        includeAttachments: { type: "boolean", default: true, description: "Forward the original's file attachments. If false, pictures inside the text still stay" },
         sendImmediately: { type: "boolean", default: false, description: "Send now vs draft" },
       },
       required: ["emailId", "to"],
@@ -271,16 +271,16 @@ export function registerEmailTools(api: PluginApi, cli: string) {
   api.registerTool({
     name: "fastmail_update_draft",
     description:
-      "Edit an existing draft's body. JMAP bodies are immutable, so this creates a replacement draft and deletes the old one — the draft ID changes (use the returned new ID for further edits). Recipients, subject, sender, threading, and attachments are preserved. For a reply draft, pass only your message text; the quoted original is re-derived and re-appended (from replyToEmailId if given, otherwise via the draft's In-Reply-To header).",
+      "Edit an existing draft's body. JMAP bodies are immutable, so this creates a replacement draft and deletes the old one — the draft ID changes (use the returned new ID for further edits). Recipients, subject, sender, threading, and attachments are preserved. For a reply or forward draft, pass only your message text; the quoted or forwarded message that is in the draft now stays beneath it, unchanged. If it is not certain where the message ends and a quote begins, nothing is changed and the answer says so. The answer has the complete old text that was replaced: put back at once what the user did not ask to remove.",
     parameters: {
       type: "object",
       properties: {
         draftId: { type: "string", description: "ID of the draft to edit" },
-        body: { type: "string", description: "New message body (plain text). For reply drafts, only your message — the quote is re-appended automatically." },
+        body: { type: "string", description: "New message body (plain text). For reply and forward drafts, only your message, without the quote." },
         htmlBody: { type: "string", description: "New HTML body" },
         markdownBody: { type: "string", description: "New Markdown body" },
-        replyToEmailId: { type: "string", description: "For reply drafts: source email ID used to regenerate the quoted original. If omitted, the draft's In-Reply-To header is used." },
-        excludeQuote: { type: "boolean", default: false, description: "Exclude quoted original — body becomes the entire draft" },
+        replyToEmailId: { type: "string", description: "Only for a draft that is not a reply and has no quote: ID of the email whose complete text is added as the quote" },
+        excludeQuote: { type: "boolean", default: false, description: "Replace the complete old text, with any quoted or forwarded message in it" },
       },
       required: ["draftId", "body"],
     },

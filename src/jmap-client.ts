@@ -102,6 +102,13 @@ export function allAttachments(email: { attachments?: any[]; textBody?: any[]; h
   return all;
 }
 
+/** Editing destroys the old message, so refuse a sent or received one. */
+export function assertDraft(email: any, id: string): void {
+  if (email.keywords?.$draft !== true) {
+    throw new Error(`Email ${id} is not a draft — refusing to edit. Only messages in Drafts (with the $draft keyword) can be edited.`);
+  }
+}
+
 /** JMAP Email body part reference */
 export interface JmapBodyPart {
   partId: string;
@@ -122,6 +129,7 @@ export interface JmapEmailObject {
   to: JmapEmailAddress[];
   cc: JmapEmailAddress[];
   bcc: JmapEmailAddress[];
+  replyTo?: JmapEmailAddress[];
   subject: string;
   textBody?: JmapBodyPart[];
   htmlBody?: JmapBodyPart[];
@@ -911,48 +919,16 @@ export class JmapClient {
   }
 
   /**
-   * Find an email by its RFC5322 Message-ID header value (the bare id, no angle
-   * brackets — same form as the `messageId`/`inReplyTo` fields JMAP returns).
-   * Used to locate the source of a reply draft so its quote can be regenerated.
-   * Returns the first match (with full text + HTML body values) or null.
-   */
-  async getEmailByMessageId(messageId: string): Promise<any | null> {
-    const session = await this.getSession();
-
-    const request: JmapRequest = {
-      using: ['urn:ietf:params:jmap:core', 'urn:ietf:params:jmap:mail'],
-      methodCalls: [
-        ['Email/query', {
-          accountId: session.accountId,
-          filter: { header: ['Message-Id', messageId] },
-          limit: 1,
-        }, 'query'],
-        ['Email/get', {
-          accountId: session.accountId,
-          '#ids': { resultOf: 'query', name: 'Email/query', path: '/ids' },
-          properties: ['id', 'subject', 'from', 'receivedAt', 'textBody', 'htmlBody', 'bodyValues', 'messageId', 'references'],
-          fetchTextBodyValues: true,
-          fetchHTMLBodyValues: true,
-        }, 'source'],
-      ],
-    };
-
-    const response = await this.makeRequest(request);
-    const list = response.methodResponses[1][1].list;
-    return list && list.length > 0 ? list[0] : null;
-  }
-
-  /**
    * Edit the body of an existing draft. JMAP email bodies are immutable — the only
    * mutable Email properties are `keywords` and `mailboxIds` — so "editing" a draft
    * means creating a replacement with the new body and destroying the original. The
    * new draft therefore gets a NEW id, which is returned.
    *
    * Everything except the body is preserved from the existing draft: recipients,
-   * subject, From identity, threading headers (inReplyTo/references), mailboxes, and
+   * subject, From identity, Reply-To, threading headers (inReplyTo/references), mailboxes, and
    * existing attachments (re-referenced by blobId). New attachments are uploaded
    * and appended to the replacement draft. Callers pass the final
-   * text/HTML body (any reply quote already appended), matching createDraft's contract.
+   * text/HTML body (any quote already appended, see src/draft-body.ts), matching createDraft's contract.
    *
    * The create runs first as its own request; the destroy only runs once we have a
    * valid replacement, so a failed create can never lose the draft's content. If the
@@ -968,7 +944,7 @@ export class JmapClient {
   }): Promise<string> {
     const session = await this.getSession();
 
-    if (!params.textBody && !params.htmlBody) {
+    if (params.textBody === undefined && params.htmlBody === undefined) {
       throw new Error('Either textBody or htmlBody must be provided');
     }
 
@@ -979,12 +955,10 @@ export class JmapClient {
       throw new Error(`Draft not found: ${params.draftId}`);
     }
 
-    // Guard: only edit true drafts. Destroying a sent or received message would be
-    // destructive, so refuse anything without the $draft keyword.
-    if (existing.keywords?.$draft !== true) {
-      throw new Error(`Email ${params.draftId} is not a draft — refusing to edit. Only messages in Drafts (with the $draft keyword) can be edited.`);
-    }
+    assertDraft(existing, params.draftId);
 
+    // A draft can be empty. Then it keeps an empty text.
+    const hasText = Boolean(params.textBody) || !params.htmlBody;
     const emailObject: JmapEmailObject = {
       mailboxIds: existing.mailboxIds,
       keywords: existing.keywords || { $draft: true },
@@ -992,11 +966,12 @@ export class JmapClient {
       to: existing.to || [],
       cc: existing.cc || [],
       bcc: existing.bcc || [],
+      ...(existing.replyTo?.length && { replyTo: existing.replyTo }),
       subject: existing.subject || '',
-      textBody: params.textBody ? [{ partId: 'text', type: 'text/plain' }] : undefined,
+      textBody: hasText ? [{ partId: 'text', type: 'text/plain' }] : undefined,
       htmlBody: params.htmlBody ? [{ partId: 'html', type: 'text/html' }] : undefined,
       bodyValues: {
-        ...(params.textBody && { text: { value: params.textBody } }),
+        ...(hasText && { text: { value: params.textBody ?? '' } }),
         ...(params.htmlBody && { html: { value: params.htmlBody } }),
       },
       ...(existing.inReplyTo && { inReplyTo: existing.inReplyTo }),
@@ -1053,6 +1028,9 @@ export class JmapClient {
     const destroyResult = destroyResponse.methodResponses[0][1];
     if (destroyResult.notDestroyed?.[params.draftId]) {
       const error = destroyResult.notDestroyed[params.draftId];
+      if (error.type === 'notFound') {
+        throw new Error(`Updated draft created as ${newId}, but the old draft ${params.draftId} was already gone. It was probably changed in Fastmail at the same time. You now have two drafts, or the old one was deleted or sent. Look in Drafts and Sent before you go on.`);
+      }
       throw new Error(`Updated draft created as ${newId}, but the old draft ${params.draftId} could not be removed (${error.type || 'unknown'}). You now have two drafts — delete ${params.draftId} manually.`);
     }
 
@@ -1218,7 +1196,7 @@ export class JmapClient {
     cc?: string[];
     bcc?: string[];
     from?: string;
-  }): Promise<string> {
+  }, warnings: string[] = []): Promise<string> {
     const session = await this.getSession();
 
     const identities = await this.getIdentities();
@@ -1269,6 +1247,13 @@ export class JmapClient {
     }
     if (Object.values(source.bodyValues || {}).some((value: any) => value?.isTruncated === true)) {
       throw new Error('Source email body is too large to copy safely; no draft was created');
+    }
+    const sourceText = [...(source.textBody || []), ...(source.htmlBody || [])].filter((part: any) => !isMediaPart(part));
+    if (sourceText.some((part: any) => typeof source.bodyValues?.[part.partId]?.value !== 'string')) {
+      throw new Error('Fastmail did not give the complete text of the source email; no draft was created');
+    }
+    if (sourceText.some((part: any) => source.bodyValues[part.partId].isEncodingProblem === true)) {
+      warnings.push('Warning: Fastmail could not read some characters of the original email, so they can be wrong in this copy.');
     }
 
     // Find the Drafts mailbox
@@ -1341,8 +1326,8 @@ export class JmapClient {
     cc?: string[];
     bcc?: string[];
     from?: string;
-  }): Promise<string> {
-    const draftId = await this.createCopyDraft(params);
+  }, warnings: string[] = []): Promise<string> {
+    const draftId = await this.createCopyDraft(params, warnings);
     return this.submitDraft(draftId);
   }
 
