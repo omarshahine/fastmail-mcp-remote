@@ -271,7 +271,7 @@ export function registerEmailTools(api: PluginApi, cli: string) {
   api.registerTool({
     name: "fastmail_update_draft",
     description:
-      "Edit an existing draft's body. JMAP bodies are immutable, so this creates a replacement draft and deletes the old one — the draft ID changes (use the returned new ID for further edits). Recipients, subject, sender, threading, and attachments are preserved. For a reply or forward draft, pass only your message text; the quoted or forwarded message that is in the draft now stays beneath it, unchanged. If it is not certain where the message ends and a quote begins, nothing is changed and the answer says so.",
+      "Edit an existing draft's body. JMAP bodies are immutable, so this creates a replacement draft and deletes the old one — the draft ID changes (use the returned new ID for further edits). Recipients, subject, sender, threading, and attachments are preserved. For a reply or forward draft, pass only your message text; the quoted or forwarded message that is in the draft now stays beneath it, unchanged. If it is not certain where the message ends and a quote begins, nothing is changed and the answer says so. The answer has the complete old text that was replaced: put back at once what the user did not ask to remove.",
     parameters: {
       type: "object",
       properties: {

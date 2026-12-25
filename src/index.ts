@@ -235,7 +235,7 @@ app.post("/mcp/code", async (c) => {
     { name: "Fastmail MCP", version: "1.0.0" },
     { maxToolInputElements: MAX_TOOL_INPUT_ELEMENTS },
   );
-  const ctx = buildToolContext(c.env, grant, undefined, true);
+  const ctx = { ...buildToolContext(c.env, grant, undefined, true), shortAnswers: true };
   registerAllTools(upstreamServer, ctx, visibleTools);
 
   // Wrap with search+execute Code Mode: ~1,000 tokens instead of every operation schema

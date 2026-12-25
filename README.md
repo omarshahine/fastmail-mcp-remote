@@ -248,11 +248,14 @@ The tool changes the text only if it is certain where your message ends and the 
 - Another mail app saved the draft, so the quote looks different.
 - It is a reply draft without a quote.
 - Your message has a second quote, a copied forward heading, or a line such as "On ... wrote:".
-- A new draft has lines that look like a quote or forward: a subject with "Fwd:" or "WG:", a line of dashes with text in it, a line that ends with ":" and then text that is not a list, or lines such as "Phone: ..." and "Email: ..." together with an address or a date.
+- Your message, in a new draft or above a quote, has lines that look like a quote or forward: a line of dashes with text in it, a line that ends with ":" and then text or a list, or lines such as "Phone: ..." and "Email: ..." together with an address or a date.
+- A new draft has a subject such as "Fwd: ..." or "WG: ...".
 - The draft has only HTML and a quote, or it has several texts, for example around a picture.
 - Fastmail did not give the complete text.
 
 Then edit the draft in Fastmail. If the complete old text can go, pass the complete new text with `excludeQuote: true` (not for the last case).
+
+The rules can miss a quote in a form that nobody thought of. So after each change of the text, the answer has the complete old text that was replaced, marked as data, and it can be put back. A connection that cannot read mail does not get this text. In Code Mode, a draft with a very long old text is not changed, because the answer would be cut.
 
 To only add files, leave out `body`: the message stays as it is. If the draft has a picture that is not part of its HTML, or several texts, add the file in Fastmail.
 
@@ -286,7 +289,7 @@ The `forward_email` tool forwards a message the way a mail client does. Don't re
 | `cc` / `bcc` | string[] | optional | Additional recipients |
 | `body` / `htmlBody` / `markdownBody` | string | optional | Your note above the forwarded message |
 | `from` | string | optional | Sender identity |
-| `includeAttachments` | boolean | `true` | Forward the original's file attachments (inline images are always kept) |
+| `includeAttachments` | boolean | `true` | Forward the original's file attachments (only pictures that the text displays are kept) |
 | `sendImmediately` | boolean | `false` | Send (through the approval flow) vs create draft |
 
 **What it handles automatically:**

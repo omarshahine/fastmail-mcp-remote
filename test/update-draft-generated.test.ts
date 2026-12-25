@@ -33,6 +33,8 @@ const OWN: Record<string, [string, string, boolean]> = {
   "pasted quote": ["OWN1\n\nOn Jan 1, 2026, at 1:00 PM, OWN2 <a@example.com> wrote:\n\n> OWN3\n\nOWN4", "<p>OWN1</p><p>On Jan 1, 2026, at 1:00 PM, OWN2 &lt;a@example.com&gt; wrote:</p><blockquote>OWN3</blockquote><p>OWN4</p>", false],
   "pasted forward": ["OWN1\n\n---------- Forwarded message ----------\nFrom: OWN2\n\nOWN3", "<p>OWN1</p><div>---------- Forwarded message ----------<br>\n<b>From:</b> OWN2<br>\n</div><br><div>OWN3</div>", false],
   "copied forward heading in the text": ["OWN1\n\n---------- Forwarded message ----------\nFrom: Sam Lee <sam@example.com>\n\nOWN2", "<p>OWN1</p><p>OWN2</p>", false],
+  "colon and list": ["OWN1:\n- OWN2", "<p>OWN1:</p><ul><li>OWN2</li></ul>", false],
+  "own quote only in the HTML": ["OWN1\nOWN2", "<p>OWN1</p><blockquote>OWN2</blockquote>", false],
   "own quote lines": ["OWN1\n> OWN2\nOWN3", "<p>OWN1</p><blockquote>OWN2</blockquote><p>OWN3</p>", false],
 };
 /** Drafts from other programs, in languages that the server does not know. Only for drafts without another quote. */
@@ -157,6 +159,13 @@ describe("update_draft, generated drafts", () => {
           expect(old.text!.endsWith(draft.text!.slice(3)), name).toBe(true);
           continue;
         }
+        // All of the old text is in the new draft or in the answer.
+        const shown = answer.slice(answer.indexOf("Old text that was replaced"));
+        for (const kind of ["OWN", "QUOTED"] as const) {
+          expect(words(`${shown}${draft.text}${draft.html}`, kind), name).toEqual(words(Object.values(values).map((part) => part.value).join(), kind));
+        }
+        // Another quote above the kept one is never replaced.
+        if (preserved && base !== "none") expect(body === "plain" && own === "own quote only in the HTML" ? "" : own, name).not.toMatch(/pasted|copied|own quote|colon/);
         // No text that the caller replaced is still there.
         expect(words(`${draft.text}${draft.html}`, "OWN"), name).toEqual([]);
         if (preserved) {

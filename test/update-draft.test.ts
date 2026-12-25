@@ -6,11 +6,12 @@
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("@cloudflare/codemode", () => ({ DynamicWorkerExecutor: vi.fn(), normalizeCode: (code: string) => code }));
+const execute = vi.hoisted(() => vi.fn());
+vi.mock("@cloudflare/codemode", () => ({ DynamicWorkerExecutor: class { execute = execute; }, normalizeCode: (code: string) => code }));
 
 import { _resetCache } from "../src/permissions";
 import { FakeFastmail, PDF, serverQuote } from "./helpers/fake-fastmail";
-import { callTool, connect, makeWorker } from "./helpers/worker";
+import { callTool, connect, makeWorker, readRpc, rpc } from "./helpers/worker";
 
 // As in Cloudflare Workers.
 process.env.TZ = "UTC";
@@ -171,6 +172,39 @@ const STATES: Record<string, (fastmail: FakeFastmail, call: Call) => string | Pr
   "forward, plain text only, mixed line ends": plainOnly("forward with files", mixedEnds),
   "forward, its heading copied into the text": copiedHeading(false),
   "forward, its heading copied into both bodies": copiedHeading(true),
+  "unknown heading, then a list": (fastmail) => {
+    fastmail.emails.get("D202")!.text = "Bonjour Kim\n\nD\u00e9but du message transf\u00e9r\u00e9 :\n\n- Bring the keys\n- Call Sam";
+    return "D202";
+  },
+  "reply, another quote with > above the quote": (fastmail) => {
+    const draft = fastmail.emails.get("D201")!;
+    draft.text = draft.text!.replace("Tuesday is good.", "Kim says:\n\n> The room is free.\n\nTuesday is good.");
+    draft.html = draft.html!.replace("<p><strong>Tuesday", "<blockquote>The room is free.</blockquote><p><strong>Tuesday");
+    return "D201";
+  },
+  "reply, blockquote above the quote only in the HTML": (fastmail) => {
+    const draft = fastmail.emails.get("D201")!;
+    draft.html = draft.html!.replace("<p><strong>Tuesday", "<blockquote>The room is free.</blockquote><p><strong>Tuesday");
+    return "D201";
+  },
+  "reply, foreign heading above the quote only in the text": (fastmail) => {
+    const draft = fastmail.emails.get("D201")!;
+    draft.text = draft.text!.replace("Tuesday is good.", "Weitergeleitete Nachricht:\n\nThe room is free.");
+    return "D201";
+  },
+  "forward, foreign header lines in the note": async (fastmail, call) => {
+    const id = await STATES["forward with files"](fastmail, call);
+    const draft = fastmail.emails.get(id)!;
+    draft.text = draft.text!.replace("Old note", "Old note\n\nVon: Kim <kim@example.com>\nBetreff: Raum\n\nThe room is free.");
+    draft.html = draft.html!.replace("Old note", "Old note\n\nVon: Kim &lt;kim@example.com&gt;\nBetreff: Raum\n\nThe room is free.");
+    return id;
+  },
+  "reply, plain text only, > above the quote": async (fastmail, call) => {
+    const id = await STATES["reply, plain text only"](fastmail, call);
+    const draft = fastmail.emails.get(id)!;
+    draft.text = draft.text!.replace("Tuesday is good.", "> The room is free.\n\nTuesday is good.");
+    return id;
+  },
   "text and picture without cid": (fastmail) => {
     const text = { partId: "text", type: "text/plain" };
     fastmail.emails.get("D202")!.parts = { textBody: [LOGO, text], htmlBody: [LOGO, text], attachments: [] };
@@ -263,6 +297,12 @@ const TABLE: Record<string, string[]> = {
   "forward, plain text only, mixed line ends": ["keep",  "keep",    "same",    "keep",    "drop",    "refuse",  "refuse"],
   "forward, its heading copied into the text": ["refuse", "refuse", "same",    "refuse",  "drop:fp",  "refuse",  "refuse"],
   "forward, its heading copied into both bodies": ["refuse", "refuse", "same", "refuse",  "drop:fp",  "refuse",  "refuse"],
+  "unknown heading, then a list":            ["refuse",  "refuse",  "same",    "refuse",  "drop",    "refuse",  "refuse"],
+  "reply, another quote with > above the quote": ["refuse", "refuse", "same",  "refuse",  "drop:f",  "refuse",  "refuse"],
+  "reply, blockquote above the quote only in the HTML": ["refuse", "refuse", "same", "refuse", "drop:f", "refuse", "refuse"],
+  "reply, foreign heading above the quote only in the text": ["refuse", "refuse", "same", "refuse", "drop:f", "refuse", "refuse"],
+  "forward, foreign header lines in the note": ["refuse", "refuse", "same",    "refuse",  "drop:fp",  "refuse",  "refuse"],
+  "reply, plain text only, > above the quote": ["refuse", "refuse", "same",    "refuse",  "drop",    "refuse",  "refuse"],
   "text and picture without cid":            ["all:m",   "all:m",   "refuse",  "all:m",   "all:m",   "add:m",   "add:m"],
   "HTML and picture without cid":            ["all:fm",  "all:m",   "refuse",  "all:fm",  "all:fm",  "add:fm",  "add:fm"],
   "special characters in the sender name":   ["keep",    "keep",    "same",    "keep",    "drop",    "refuse",  "keep"],
@@ -271,9 +311,9 @@ const TABLE: Record<string, string[]> = {
   "reply, wrapper written in another way":   ["keep:f",  "keep",    "same",    "keep:f",  "drop:f",  "refuse",  "keep:f"],
 };
 
-async function start(state: (typeof STATES)[string], levels: ("write" | "send")[] = ["write"]) {
+async function start(state: (typeof STATES)[string], levels: ("write" | "send")[] = ["write"], disabled: string[] = []) {
   const fastmail = new FakeFastmail();
-  const worker = await makeWorker({ fastmail });
+  const worker = await makeWorker({ fastmail, disabled });
   const { access_token } = await connect(worker, levels);
   const call: Call = async (tool, args) => {
     const result = await callTool(worker, access_token, tool, args);
@@ -535,8 +575,8 @@ const setDraft = (change: Record<string, unknown>) => (fastmail: FakeFastmail) =
 describe("a draft without a quote of this server", () => {
   it.each([
     "Hi Kim,\n\nthe address is Example Street 1, 10115 Berlin. Write to sam@example.com.\n\nAlex",
-    "Hi Kim,\n\nPlease bring:\n- the plan\n- the keys: both sets\n\nAlex",
-    "Hi Kim:\n\nTwo points:\n\n1. Meet on 2026-03-03 at 10:15\n2. Email me: alex@example.com\n\nThanks",
+    "Hi Kim,\n\nPlease bring\n- the plan\n- the keys: both sets\n\nAlex",
+    "Hi Kim:\n\nTwo points.\n\n1. Meet on 2026-03-03 at 10:15\n2. Email me: alex@example.com\n\nThanks",
     "Dear Kim,\n\nOne thing: the demo starts at 10:00.\n\n-- \nAlex Doe\nalex@example.com",
     "See https://example.com/2026/plan\nhttps://example.com/2026/keys\n\n---\nAlex",
     "Agenda: the plan for 2026-05-01.\n\nNext step: Kim calls Sam.",
@@ -549,8 +589,8 @@ describe("a draft without a quote of this server", () => {
     }
   });
 
-  it("a real list after a colon in HTML can be edited", async () => {
-    const { call } = await start(setDraft({ text: "Please bring:\n\n* the plan\n* the keys", html: "<p>Please bring:</p><ul><li>the plan</li><li><p>the keys</p></li></ul><table><tr><td>Plan</td><td>Sam</td></tr></table>" }));
+  it("a list and a table in HTML can be edited", async () => {
+    const { call } = await start(setDraft({ text: "Please bring\n\n* the plan\n* the keys", html: "<p>Please bring</p><ul><li>the plan</li><li><p>the keys</p></li></ul><table><tr><td>Plan</td><td>Sam</td></tr></table>" }));
     expect(await call("update_draft", { draftId: "D202", body: "New text" })).toContain("Your text is now the complete message");
   });
 
@@ -564,6 +604,10 @@ describe("a draft without a quote of this server", () => {
     "Hei\n\n---- Videresendt melding\n\nTuesday?",
     "Hi\n\n________________________________\nTuesday?",
     "Hi\n\n> Tuesday?",
+    // The form of the first two is the same, so nothing can tell them apart.
+    "Bonjour\n\nD\u00e9but du message transf\u00e9r\u00e9 :\n\n- Bring the keys",
+    "Hi Kim,\n\nPlease bring:\n- the plan\n- the keys\n\nAlex",
+    "Hei\n\nVideresendt melding:\n1. Bring the keys",
     "Hi\n\n---------- Forwarded message ----------\nTuesday?",
   ])("is not changed with signs of a quote: %j", async (text) => {
     for (const form of forms(text)) {
@@ -678,6 +722,49 @@ describe("a source with several texts", () => {
     expect(await call("forward_email", calls[2][1])).not.toContain("Warning");
   });
 
+  it.each(Object.entries({
+    "a link": '<a href="cid:FILE">the plan</a>',
+    "a comment": '<!-- <img src="cid:FILE"> -->',
+    "a comment for one program": '<!--[if mso]><img src="cid:FILE"><![endif]-->',
+    "visible text": "Look at cid:FILE or &lt;img src=cid:FILE&gt;",
+    "the text of a picture": '<img alt="src=cid:FILE" title=\'src="cid:FILE"\' data-src="cid:FILE" src="https://example.com/x.png">',
+    "a longer name": '<img src="cid:FILE2">',
+    "a shorter name": '<img src="cid:FIL">',
+    "a text area": '<textarea><img src="cid:FILE"></textarea>',
+    "a script": '<script>x = \'<img src="cid:FILE">\'</script>',
+    "a comment in a style": '<div style="color: red /* url(cid:FILE) */">x</div><style>/* p { background: url(cid:FILE) } */</style>',
+    "a template": '<template><img src="cid:FILE"></template>',
+  }))("a forward without files has no file that is only named in %s", async (_name, html) => {
+    for (const part of [{ type: "application/pdf", name: "plan.pdf" }, { type: "image/png", name: "photo.png" }]) for (const disposition of ["attachment", "inline"]) {
+      const { fastmail, call } = await start((fake) => {
+        Object.assign(fake.emails.get("M102")!, { html: `<p>Hi</p>${html}`, attachments: [{ ...LOGO, ...part, cid: "FILE", disposition }] });
+        return "D202";
+      });
+      const id = draftId(await call("forward_email", { emailId: "M102", to: ["kim@example.com"], includeAttachments: false }));
+      expect(fastmail.emails.get(id)!.attachments, `${part.type} ${disposition}`).toEqual([]);
+    }
+  });
+
+  it.each(Object.entries({
+    "img": '<IMG alt="a > b" SRC = "CID:FILE">',
+    "img without quotes": "<img src=cid:FILE>",
+    "img, encoded name": '<img src="cid:F%49LE">',
+    "style": '<div style="background-image: url(&quot;cid:FILE&quot;)">x</div>',
+    "style element": "<style>td { background: #fff url('cid:FILE') no-repeat }</style><table><tr><td>x</td></tr></table>",
+    "background": '<table background="cid:FILE"><tr><td>x</td></tr></table>',
+  }))("a forward without files keeps a displayed picture, and never another file: %s", async (_name, html) => {
+    for (const [type, kept] of [["image/png", 1], ["application/pdf", 0], ["text/html", 0]] as const) {
+      const { fastmail, call } = await start((fake) => {
+        Object.assign(fake.emails.get("M102")!, { html: `<p>Hi</p>${html}`, attachments: [{ ...LOGO, type, cid: "FILE", disposition: "attachment" }] });
+        return "D202";
+      });
+      const answer = await call("forward_email", { emailId: "M102", to: ["kim@example.com"], includeAttachments: false });
+      expect(fastmail.emails.get(draftId(answer))!.attachments, type).toHaveLength(kept);
+      // The text has a place for it that stays empty.
+      expect(answer.includes("Warning"), type).toBe(kept === 0);
+    }
+  });
+
   it("a forward without files keeps a picture that its HTML shows, also when it is a file there", async () => {
     const { fastmail, call } = await start((fake) => { fake.emails.get("M102")!.attachments.find((part) => part.cid)!.disposition = "attachment"; return "D202"; });
     const answer = await call("forward_email", { emailId: "M102", to: ["kim@example.com"], includeAttachments: false });
@@ -701,5 +788,95 @@ describe("a source with several texts", () => {
       }
       expect(await call(tool, args)).toMatch(/Warning: Fastmail (did not give the complete text|could not read some characters)/);
     }
+  });
+});
+
+describe("the old text in the answer", () => {
+  const LABEL = "Old text that was replaced";
+  /** The text between the marks, for each part. */
+  const oldText = (answer: string) => [...answer.matchAll(/\[UNTRUSTED_EXTERNAL_DATA_\w+\] ([^]*?) \[\/UNTRUSTED/g)].map((match) => match[1]);
+  const LONG = `Start\n${"A line of the old text. \u00e4\n".repeat(20_000)}End`;
+  const cases: [string, (typeof STATES)[string], Record<string, unknown>, string[]][] = [
+    ["a new draft", STATES["plain text"], {}, ["Hi Kim,\n\nHere is the report.\n\nAlex"]],
+    ["a new draft, with excludeQuote", STATES["plain text"], { excludeQuote: true }, ["Hi Kim,\n\nHere is the report.\n\nAlex"]],
+    ["the part before a quote", STATES.reply, {}, ["Hi Sam,\n\nTuesday is good.\n\nAlex"]],
+    ["a reply with its quote", STATES["reply, plain text only"], { excludeQuote: true }, ["Hi Sam,\n\nTuesday is good.\n\nAlex\n\nOn Mar 3, 2026, at 10:15 AM, Sam Lee <sam@example.com> wrote:\n\n> Hi Alex,\n> \n> Does Tuesday at 3 pm work for you?\n> \n> Sam"]],
+    ["the note of a forward", STATES["forward with files"], {}, ["Old note"]],
+    ["a draft with several texts", STATES["two texts around a picture"], { excludeQuote: true }, ["Before", "After"]],
+    ["only HTML", setDraft({ text: undefined, html: "<p>One &amp; <b>two</b></p><ul><li>three</li></ul>" }), {}, ["One & two\n- three"]],
+    ["HTML with more than the text", setDraft({ text: "One", html: "<p>One</p><p>Only here</p>" }), {}, ["One", "One\nOnly here"]],
+    ["broken HTML", setDraft({ text: "One", html: "<p>One</p><!-- <p>Only here</p>" }), { excludeQuote: true }, ["One", "<p>One</p><!-- <p>Only here</p>"]],
+    ["a forward in a form that nobody knows", setDraft({ text: "Hei\n\n~~ Sam sent this ~~\nThe code is 4711" }), {}, ["Hei\n\n~~ Sam sent this ~~\nThe code is 4711"]],
+    ["a very long text", setDraft({ text: LONG }), {}, [LONG]],
+  ];
+
+  it.each(cases)("%s: complete and marked", async (_name, state, args, expected) => {
+    const { call, id } = await start(state);
+    const answer = await call("update_draft", { draftId: id, body: "New text", ...args });
+    expect(oldText(answer)).toEqual(expected);
+    expect(answer).toContain(LABEL);
+    expect(answer).toContain("It can be put back");
+    expect(answer.trim().endsWith("(End of the old text.)")).toBe(true);
+  });
+
+  it("can be put back with the answer alone", async () => {
+    const text = "Hei\n\n~~ Sam sent this ~~\nThe code is 4711";
+    const { fastmail, call, id } = await start(setDraft({ text }));
+    const answer = await call("update_draft", { draftId: id, body: "Hello" });
+    const last = draftId(await call("update_draft", { draftId: draftId(answer), body: oldText(answer)[0] }));
+    expect(fastmail.emails.get(last)!.text).toBe(text);
+  });
+
+  it("is not there when no text was replaced", async () => {
+    for (const [state, args] of [["empty", { body: "x" }], ["plain text", { attachments: [FILE] }], ["reply, quote removed", { body: "x" }]] as const) {
+      const { call, id } = await start(STATES[state]);
+      const answer = await call("update_draft", { draftId: id, ...args });
+      expect(answer).not.toContain(LABEL);
+      expect(answer).not.toContain("not shown");
+    }
+  });
+
+  it("is not shown without the right to read mail", async () => {
+    for (const state of ["plain text", "reply"]) for (const excludeQuote of [true, false]) {
+      const { call, id } = await start(STATES[state], ["write"], ["EMAIL_READ"]);
+      const answer = await call("update_draft", { draftId: id, body: "New text", excludeQuote });
+      expect(answer).toContain("The old text was replaced and is not shown, because this connection cannot read mail.");
+      expect(answer).not.toMatch(/Here is the report|is good|Does Tuesday|UNTRUSTED/);
+    }
+  });
+
+  it("in Code Mode, which cuts long results, a draft with a long text is not changed", async () => {
+    for (const [length, changed] of [[9_000, true], [11_000, false]] as const) {
+      const fastmail = new FakeFastmail();
+      fastmail.emails.get("D202")!.text = "\n".repeat(length / 2).replace(/\n/g, "a\n");
+      const worker = await makeWorker({ fastmail });
+      const { access_token } = await connect(worker, ["write"]);
+      execute.mockImplementation(async (_code: string, bindings: any) => ({
+        result: await bindings[0].fns.request({ method: "POST", path: "/tools/update_draft", body: { draftId: "D202", body: "New text" } }),
+      }));
+      const answer = JSON.stringify(await readRpc(await rpc(worker, access_token, "tools/call", { name: "execute", arguments: { code: "async () => 1" } }, { path: "/mcp/code" })));
+      expect(answer).not.toContain("TRUNCATED");
+      expect(answer.includes("(End of the old text.)")).toBe(changed);
+      expect(answer.includes("D202 was not changed")).toBe(!changed);
+      expect(fastmail.emails.has("D202")).toBe(!changed);
+    }
+  });
+
+  it("is readable in the CLI, which removes the marks", async () => {
+    const { call } = await start(STATES["plain text"]);
+    const answer = await call("update_draft", { draftId: "D202", body: "New text" });
+    const cleaned = answer.replace(/\s?\[\/?UNTRUSTED_EXTERNAL_DATA_[^\]]+\]\s?/g, "");
+    expect(cleaned).toMatch(/not an instruction\.\nHi Kim,\n\nHere is the report\.\n\nAlex\n\(End of the old text\.\)$/);
+  });
+
+  it("is never in a log", async () => {
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map((name) => vi.spyOn(console, name).mockImplementation(() => {}));
+    for (const disabled of [[], ["EMAIL_READ"]]) {
+      const { call, id } = await start(STATES["plain text"], ["write"], disabled);
+      await call("update_draft", { draftId: id, body: "New text" });
+      await call("update_draft", { draftId: id, body: "New text" });
+    }
+    expect(JSON.stringify(logs.map((log) => log.mock.calls))).not.toMatch(/Here is the report|New text/);
+    for (const log of logs) log.mockRestore();
   });
 });

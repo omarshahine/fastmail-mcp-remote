@@ -31,7 +31,6 @@ const SUBJECT_PREFIX = /^\s*(?:\[[^\]]*\]\s*)?(?:re|fwd?|aw|antw|wg|tr|rv|enc|re
 /** "---- Any words" or the long line of Outlook. The end is checked alone, so that a long line stays fast. */
 const DASHED_START = /^[-\u2013\u2014_=]{3,}\s*[^\s\u2013\u2014_=-]|^[-_=]{20,}$/;
 const DASHED_BOTH = [/^[-\u2013\u2014_=]{2,}\s*[^\s\u2013\u2014_=-]/, /[-\u2013\u2014_=]{2}$/];
-const LIST_ITEM = /^(?:[-*+\u2022\u2023\u25e6\u2013]|\(?\w{1,3}[.)])\s/;
 const SALUTATION = /^(?:dear|hi|hello|hey|good (?:morning|afternoon|evening))\b/i;
 const HEADER_LINE = /^[*_]{0,2}\p{L}[\p{L}\p{M} .'-]{0,30}[*_]{0,2}\s?[:\uff1a](?!\/\/)[*_]{0,2}\s*\S/u;
 const ADDRESS_OR_DATE = /\S@\S|\b\d{1,4}[./-]\d{1,2}[./-]\d{1,4}\b|(?:^|\D)(?:19|20)\d\d(?:\D|$)|\b\d{1,2}[:.]\d{2}\b/;
@@ -51,8 +50,9 @@ function looksForwarded(text: string): boolean {
     // Two header lines without an empty line between them, or three.
     if (isHeader(i) && isHeader(i + 1) && (next.at === at + 1 || isHeader(i + 2))
       && ADDRESS_OR_DATE.test([value, next.value, isHeader(i + 2) ? lines[i + 2].value : ""].join("\n"))) return true;
-    // A heading, and then the text that it names. A list after it is the user's own.
-    return /[:\uff1a][*_]{0,2}$/.test(value) && !LIST_ITEM.test(next.value) && !(i === 0 && SALUTATION.test(value));
+    // A heading, and then the text that it names. "Please bring:" and "Forwarded message:"
+    // in a language that is not known here have the same form, also before a list.
+    return /[:\uff1a][*_]{0,2}$/.test(value) && !(i === 0 && SALUTATION.test(value));
   });
 }
 
@@ -112,11 +112,37 @@ export const plainDiv = (text: string) => `<div style="white-space: pre-wrap;">$
 const isMedia = (part: any) => /^(image|audio|video)\//i.test(part.type ?? "");
 const isType = (part: any, type: string) => (part.type ?? "").toLowerCase() === type;
 
-/** The pictures that this HTML shows. */
-export function shownPictures(html: string): Set<string> {
-  return new Set([...html.matchAll(/\bcid:([^"'\s>)]+)/gi)].flatMap(([, cid]) => {
-    try { return [decodeHtml(cid), decodeURIComponent(decodeHtml(cid))]; } catch { return [decodeHtml(cid)]; }
-  }));
+/** A name in a `cid:` address, as it is and decoded. */
+function cidNames(cid: string): string[] {
+  try { return [cid, decodeURIComponent(cid)]; } catch { return [cid]; }
+}
+
+/** All names after "cid:" in the HTML, also in links and text. */
+function namedPictures(html: string): Set<string> {
+  return new Set([...html.matchAll(/\bcid:([^"'\s>)]+)/gi)].flatMap(([, cid]) => cidNames(decodeHtml(cid))));
+}
+
+/**
+ * The names that the HTML uses to display a picture: the source of an `img`, a
+ * background, or an address in CSS. Not a link, a comment or text.
+ */
+export function displayedPictures(html: string): Set<string> {
+  const found = new Set<string>();
+  readHtml(html, found);
+  return found;
+}
+
+/** The first one of two attributes with the same name counts, as in browsers. */
+function attributesOf(tag: string): Map<string, string> {
+  const found = new Map<string, string>();
+  for (const [, name, value] of tag.replace(/^<[^\s/>]+/, "").replace(/>$/, "").matchAll(/([^\s"'<>/=]+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"'][^\s]*))?/g)) {
+    if (!found.has(name.toLowerCase())) found.set(name.toLowerCase(), decodeHtml((value ?? "").replace(/^(["'])([^]*)\1$/, "$2")).trim());
+  }
+  return found;
+}
+
+function cssAddresses(css: string): string[] {
+  return [...css.replace(/\/\*[^]*?(?:\*\/|$)/g, "").matchAll(/\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^\s"'()]+))\s*\)/gi)].map((match) => match[1] ?? match[2] ?? match[3]);
 }
 
 /** true: Fastmail gave the full text of this part. */
@@ -170,7 +196,7 @@ export function readDraftBody(draft: any): DraftBody {
   const find = (type: string) => texts.flat().find((part) => isType(part, type));
   const read = (part: any): string | undefined => part && draft.bodyValues?.[part.partId]?.value;
   const html = read(find("text/html"));
-  const shown = shownPictures(html ?? "");
+  const shown = namedPictures(html ?? "");
   const partIds = (type: string) => new Set(texts.flat().filter((part) => isType(part, type)).map((part) => part.partId));
   const media = new Map(lists.flat().filter(isMedia).map((part) => [part.partId ?? part.blobId, part]));
   return {
@@ -250,9 +276,9 @@ interface HtmlBoundary extends Boundary {
  * Reads the HTML one time. `boundaries`: the places that have the structure that this
  * server writes; attribute order, quotes and white space may differ. `text`: the lines
  * that the HTML shows, with "> " before each line in a blockquote, as in plain text.
- * null: the HTML is broken.
+ * `pictures` gets the names of the pictures that it displays. null: the HTML is broken.
  */
-function readHtml(html: string): { boundaries: HtmlBoundary[]; text: string } | null {
+function readHtml(html: string, pictures = new Set<string>()): { boundaries: HtmlBoundary[]; text: string } | null {
   const found: HtmlBoundary[] = [];
   const open: string[] = [];
   const pre: number[] = [];
@@ -267,6 +293,10 @@ function readHtml(html: string): { boundaries: HtmlBoundary[]; text: string } | 
     });
   };
   const count = new Map<string, number>();
+  const display = (addresses: (string | undefined)[]) => {
+    if (count.get("template")) return;
+    for (const address of addresses) if (/^cid:/i.test(address ?? "")) for (const name of cidNames(address!.slice(4))) pictures.add(name);
+  };
   let bodyStart = 0;
   let shownTo = 0;
   let at = 0;
@@ -306,9 +336,14 @@ function readHtml(html: string): { boundaries: HtmlBoundary[]; text: string } | 
         if (boundary) found.push({ ...boundary, bodyStart, top: open.every((element) => element === "html" || element === "body") });
       }
       if (name === "html" || name === "body") bodyStart = end;
+      if (/cid:/i.test(decodeHtml(tag))) {
+        const attributes = attributesOf(tag);
+        display([name === "img" ? attributes.get("src") : undefined, attributes.get("background"), ...cssAddresses(attributes.get("style") ?? "")]);
+      }
       if (RAW.has(name)) {
         const close = matchAt(new RegExp(`</${name}\\b`, "gi"), html, end);
         if (!close) return null;
+        if (name === "style") display(cssAddresses(html.slice(end, close.index)));
         // These show their text.
         if (name === "xmp" || name === "textarea") { pre.push(open.length); show(html.slice(end, close.index)); pre.pop(); }
         shownTo = at = close.index;
@@ -366,33 +401,45 @@ function ownHeadings(text: string): number {
 export type Quote =
   | { kind: "none" }
   | { kind: "unclear"; reason: "unreadable" | "parts" | "quote" }
-  /** `head` is the start of the HTML document, if there is one. `message` is the HTML that the edit replaces. */
-  | { kind: "reply" | "forward"; text: string; html: string; head: string; message: string };
+  /**
+   * `head` is the start of the HTML document, if there is one. `message` is the HTML that
+   * the edit replaces, and `messageText` the plain text.
+   */
+  | { kind: "reply" | "forward"; text: string; html: string; head: string; message: string; messageText: string };
+
+/**
+ * true: this part of a draft, in both bodies, has a sign of a quote or a forward. An edit
+ * replaces only a part without one, before a quote of this server or in a draft without it.
+ */
+function hasQuoteSigns(text: string, html: string): boolean {
+  const shown = readHtml(html);
+  return !shown || QUOTE_SIGNS.test(html)
+    || [text, shown.text].some((value) => QUOTE_SIGNS.test(value) || textBoundaries(value).length > 0 || looksForwarded(value));
+}
 
 export function findQuote(draft: any, body: DraftBody = readDraftBody(draft)): Quote {
   if (!body.readable) return { kind: "unclear", reason: "unreadable" };
   if (!body.single) return { kind: "unclear", reason: "parts" };
   const text = body.text ?? "";
   const html = body.html ?? "";
-  const shown = readHtml(html);
-  if (!shown) return { kind: "unclear", reason: "quote" };
-  const quote = text ? matchQuote(text, html, shown) : null;
-  if (quote) return quote;
+  const quote = text ? matchQuote(text, html) : null;
+  if (quote) return hasQuoteSigns(quote.messageText, quote.message) ? { kind: "unclear", reason: "quote" } : quote;
 
-  const signs = draft.inReplyTo?.length > 0 || draft.references?.length > 0 || SUBJECT_PREFIX.test(draft.subject ?? "")
-    || QUOTE_SIGNS.test(html)
-    || [text, shown.text].some((value) => QUOTE_SIGNS.test(value) || textBoundaries(value).length > 0 || looksForwarded(value));
+  const signs = draft.inReplyTo?.length > 0 || draft.references?.length > 0 || SUBJECT_PREFIX.test(draft.subject ?? "") || hasQuoteSigns(text, html);
   return signs ? { kind: "unclear", reason: "quote" } : { kind: "none" };
 }
 
-function matchQuote(text: string, html: string, shown: { boundaries: HtmlBoundary[]; text: string }): Quote | null {
+function matchQuote(text: string, html: string): Exclude<Quote, { kind: "none" | "unclear" }> | null {
   const [first, ...others] = textBoundaries(text);
   if (!first) return null;
   // Each line of a quoted reply begins with ">". A forwarded text does not have that, so it
   // can have boundaries of its own, and only the HTML can show that they are inside.
   if (others.length > 0 && (first.kind === "reply" || !html)) return null;
   const kept = text.slice(first.start);
-  if (!html) return { kind: first.kind, text: kept, html: textQuoteAsHtml(first, text.slice(first.bodyAt)), head: "", message: "" };
+  const messageText = text.slice(0, first.start);
+  if (!html) return { kind: first.kind, text: kept, html: textQuoteAsHtml(first, text.slice(first.bodyAt)), head: "", message: "", messageText };
+  const shown = readHtml(html);
+  if (!shown) return null;
 
   // A heading that the user copied into one of the two bodies is one more there.
   if (first.kind === "reply" ? textBoundaries(shown.text).length !== 1 : ownHeadings(text) !== ownHeadings(shown.text)) return null;
@@ -400,10 +447,7 @@ function matchQuote(text: string, html: string, shown: { boundaries: HtmlBoundar
   const [outer, ...inner] = shown.boundaries;
   if (!outer?.top || inner.some((boundary) => boundary.top)) return null;
   if (outer.kind !== first.kind || !sameNames(first.kind, outer.names, first.names)) return null;
-  const message = html.slice(outer.bodyStart, outer.start);
-  const messageText = readHtml(message)?.text;
-  if (messageText === undefined || textBoundaries(messageText).length > 0 || /\btype\s*=\s*["']?cite|gmail_quote|moz-cite/i.test(message)) return null;
-  return { kind: first.kind, text: kept, html: html.slice(outer.start), head: html.slice(0, outer.bodyStart), message };
+  return { kind: first.kind, text: kept, html: html.slice(outer.start), head: html.slice(0, outer.bodyStart), message: html.slice(outer.bodyStart, outer.start), messageText };
 }
 
 /** For a draft that has only plain text. */
@@ -411,6 +455,23 @@ function textQuoteAsHtml({ kind, names }: Boundary, rest: string): string {
   if (kind === "reply") return replyQuoteHtml(names, quotedPre(rest));
   const headers = names.split("\n").map((line) => line.match(FORWARD_HEADER)!.slice(1, 3) as [string, string]);
   return forwardBlock(headers, "", plainDiv(rest)).html;
+}
+
+/**
+ * The complete text that an edit replaces, so that the caller can put it back when the
+ * rules above miss something. A text is there two times only if the HTML has other words
+ * than the plain text.
+ */
+export function replacedTexts(draft: any, keptQuote: Quote | null): string[] {
+  const visible = (html: string) => readHtml(html)?.text ?? html;
+  const all = keptQuote && "message" in keptQuote ? [keptQuote.messageText, visible(keptQuote.message)]
+    : [...new Map([...(draft.textBody ?? []), ...(draft.htmlBody ?? [])].filter((part) => !isMedia(part)).map((part) => [part.partId, part])).values()]
+      .map((part) => { const value = draft.bodyValues?.[part.partId]?.value ?? ""; return isType(part, "text/html") ? visible(value) : value; });
+  const seen = new Set([""]);
+  return all.map((text) => text.replace(/^(?:[ \t]*[\r\n])+/, "").trimEnd()).filter((text) => {
+    const words = text.replace(/[^\p{L}\p{N}]+/gu, "") || text;
+    return !seen.has(words) && seen.add(words);
+  });
 }
 
 /** What the new message no longer has. `rich` is the new formatted message, if there is one. */
@@ -424,8 +485,8 @@ export function editWarnings(options: { body: DraftBody; quote: Quote; newHtml: 
   } else if (rich === "markdown" && OWN_STYLES.test(oldMessage)) {
     warnings.push("Warning: the old message had styles of its own, such as colors or fonts. The new one does not have them.");
   }
-  const kept = shownPictures(newHtml);
-  const lost = [...shownPictures(html)].filter((cid) => !kept.has(cid)).length;
+  const kept = namedPictures(newHtml);
+  const lost = [...namedPictures(html)].filter((cid) => !kept.has(cid)).length;
   if (lost > 0) warnings.push(`Warning: ${lost} picture(s) of the old text are no longer in the text. They are still attached to the draft.`);
   if (body.looseMedia > 0) {
     warnings.push(`Warning: ${body.looseMedia} picture(s) or other media stood between or after the text. They are still attached to the draft, but their place in the message can be different.`);

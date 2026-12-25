@@ -37,8 +37,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A send that waits for approval says what is different in the message, for example a
   picture that was left out: in the answer, the question of the client, the review page
   and the review card. Such a reply needs the review page.
-- `forward_email` without files keeps a picture that the HTML shows, also when the
-  original has it as a file. `send_copy` is refused if Fastmail gives only a part of the text.
+- After each change of a draft text, the answer of `update_draft` has the complete old
+  text that was replaced, if the connection can read mail.
+- `forward_email` without files keeps only pictures that the HTML displays, also when the
+  original has them as files. A file that is only linked is left out. `send_copy` is refused if Fastmail gives only a part of the text.
 - `reply_to_email`, `forward_email` and `update_draft` quote all texts of the original,
   for example before and after a picture. Before, it was only the first one. If Fastmail
   does not give the complete text, the answer says so, and nothing is sent directly.
