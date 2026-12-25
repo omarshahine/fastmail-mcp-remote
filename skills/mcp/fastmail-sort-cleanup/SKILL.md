@@ -52,7 +52,7 @@ description: Sort and clean up mail in Fastmail. Use to mark as read or unread, 
 
 ## Links for later
 
-`generate_email_action_urls` makes one archive link and one delete link for each email, for example for a digest page. The links move the email out of all its folders too. Each link works one time and for 24 hours. **Anybody with the link can use it,** without signing in, so make links only when the user asks. A page must call them with POST. A click on a normal link does nothing.
+`generate_email_action_urls` makes one archive link and one delete link for each email, for example for a digest page. The links move the email out of all its folders too, and the archive link removes the flag. Each link works one time and for 24 hours. **Anybody with the link can use it,** without signing in, so make links only when the user asks. A page must call them with POST. A click on a normal link does nothing.
 
 ## Examples
 
