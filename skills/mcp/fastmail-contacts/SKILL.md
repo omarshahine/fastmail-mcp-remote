@@ -6,19 +6,13 @@ description: Look up people in the Fastmail address book. Use to find an email a
 
 # Contacts
 
-## Which tool
-
-- `search_contacts` finds a person by name or email. Start here.
+- `search_contacts` finds a person by name or email. Start here. If nobody is found, try only the first or the last name.
 - `get_contact` gives all details of one contact by ID.
 - `list_contacts` lists the address book, 50 by default. Use it only when the user wants a list.
-
-## Rules
-
-- Use `format: "compact"` to look up an address. JSON has all fields.
+- `format: "compact"` is enough for an address. JSON has all fields.
 - **If more than one person or address fits, ask the user.** Do not choose for them.
-- If nobody is found, try only the first or the last name. Then look for the address in old mail with `advanced_search` and `from`.
-- Never make up an address.
-- `get_contact` with an unknown ID gives `Contact not found.` in compact and `undefined` in JSON.
+- If the person is not in the contacts, old mail can have the address: `advanced_search` with `from`. Show it to the user before you use it.
+- No tool adds, changes or deletes a contact. The user does this in Fastmail.
 
 ## Examples
 
@@ -38,12 +32,9 @@ All details of one person:
 
 | Answer contains | Do this |
 |---|---|
-| `Contacts access not available` | The account gives no contact access. Tell the user, and look for the address in old mail or ask. |
-
-## Not possible
-
-- Add, change or delete a contact. The user does this in Fastmail.
+| `Contacts access not available` | The account gives no contact access. Tell the user, and ask for the address. |
+| `Contact not found.` | The ID is wrong. Search again. |
 
 ## Safety
 
-<!-- include: untrusted -->
+<!-- include: safety -->

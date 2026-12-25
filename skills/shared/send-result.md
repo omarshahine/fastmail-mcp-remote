@@ -1,10 +1,11 @@
-**Read the answer of each send, and tell the user exactly that.** Some servers send at once, others wait for an approval, so get a clear yes for the recipients and the text first.
+**Get a clear yes for the recipients and the text, send one time, and report exactly what the answer says.** Some servers send at once, others wait for an approval.
 
-| Answer says | Meaning | Do this |
+| Answer says | Meaning | Tell the user |
 |---|---|---|
-| `sent successfully` | The mail is out | Say that it was sent. Do not send it again. |
-| `Nothing will be sent until you approve it` | It waits as a draft, for 10 minutes | Say that it is not sent yet. The user approves it on the review card, if the answer offers that, or at the link. Never approve it yourself. |
-| `declined` or `expired` | Not sent, the draft is kept | Say so, and ask before you try again. |
-| `being processed`, a timeout or an unclear error | Not known | [[get_recent_emails: Look in Sent first.]][[!get_recent_emails: Ask the user to look in Sent.]] Send again only if it is not there and the user agrees. |
+| `sent successfully` | The mail is out | It was sent. |
+| `Nothing will be sent until you approve it` | It waits as a draft, for 10 minutes | It is not sent yet. The user approves it on the review card, if the answer offers that, or at the link. Never approve it yourself. |
+| `declined` or `expired` | Not sent, the draft is kept | It was not sent. Send again only when the user asks for it. |
+| `being processed`, `uncertain`, a timeout or an unclear error | Not known. The mail can still go out | It is not known. Do not send again. |
 
-- A change of a waiting draft ends its approval. Then ask for the send again.
+- If such a mail is in Sent, it was sent. If it is not there, that proves nothing.
+- While a mail waits for approval, do not send a changed version. The user declines the first one before that.

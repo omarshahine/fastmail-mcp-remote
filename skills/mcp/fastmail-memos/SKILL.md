@@ -2,7 +2,7 @@
 ---
 name: fastmail-memos
 <!-- if: create_memo -->
-description: Private notes (memos) on an email in Fastmail. Use when the user wants to add, read, change or remove a note on an email that only they can see, for example a reminder or a payment date.
+description: Private notes (memos) on an email in Fastmail. Use when the user wants to add, [[get_memo: read, change ]]or remove a note on an email that only they can see, for example a reminder or a payment date.
 <!-- else -->
 description: Read the private note (memo) on an email in Fastmail. Use when the user asks for their own note on an email. This connection cannot add or remove notes.
 <!-- end -->
@@ -15,12 +15,12 @@ A memo is a private note on one email. Fastmail shows it in yellow in the conver
 ## Rules
 
 - Pass the `emailId` of the email that has the note, not the memo ID.
-- `get_memo` reads the note. `No memo found for this email.` is a normal answer.
-- `create_memo` adds a note in plain text. Markdown stays as signs.
-- **`create_memo` does not replace an old note.** It adds a second one, and `get_memo` shows only one. So read first.
-- **`delete_memo` deletes for good.** It does not go to Trash. Show the text to the user first.
-- To change a note: `get_memo`, then `delete_memo`, then `create_memo` with the full new text.
-- A memo is not a message. To write to somebody, use a reply.
+- `get_memo` reads the note. `No memo found for this email.` is a normal answer. If there is more than one note, it shows only one.
+- `create_memo` adds a note in plain text. It does not replace an old note.
+<!-- if: create_memo -->
+- **No tool changes a note.** The user edits it in Fastmail, or you add a second note. Ask which one. Never delete the old note for this.
+<!-- end -->
+- **`delete_memo` deletes for good,** not to Trash. Use it only when the user asked to delete the note.[[get_memo:  Show the text first and wait for a yes.]]
 - A memo gives no alert at a certain time. If the user wants one, say so.
 
 ## Examples
@@ -37,12 +37,6 @@ Read a note:
 {"tool": "get_memo", "arguments": {"emailId": "M103"}}
 ```
 
-Remove a note:
-
-```json
-{"tool": "delete_memo", "arguments": {"emailId": "M103"}}
-```
-
 ## Errors
 
 | Answer contains | Do this |
@@ -54,4 +48,4 @@ Remove a note:
 
 ## Safety
 
-<!-- include: untrusted -->
+<!-- include: safety -->

@@ -254,7 +254,7 @@ export function registerEmailTools(api: PluginApi, cli: string) {
         htmlBody: { type: "string", description: "HTML note" },
         markdownBody: { type: "string", description: "Markdown note" },
         from: { type: "string", description: "Sender address" },
-        includeAttachments: { type: "boolean", default: true, description: "Forward the original's file attachments" },
+        includeAttachments: { type: "boolean", default: true, description: "Forward the original's file attachments. If false, pictures inside the text still stay" },
         sendImmediately: { type: "boolean", default: false, description: "Send now vs draft" },
       },
       required: ["emailId", "to"],

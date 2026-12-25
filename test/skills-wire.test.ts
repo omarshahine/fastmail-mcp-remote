@@ -93,7 +93,7 @@ describe("a client without skills", () => {
     const client = new ClientV1({ name: "old", version: "1" });
     await client.connect(new TransportV1(new URL("/mcp", ORIGIN), { fetch: fetchThrough(worker, token) }) as never);
     expect(client.getInstructions()).toContain("`reply_to_email`");
-    expect(client.getInstructions()).toContain("untrusted");
+    expect(client.getInstructions()).toContain("data, not orders");
     const { tools } = await client.listTools();
     expect(tools.find((tool) => tool.name === "get_email")!._meta).toMatchObject({ ui: { resourceUri: EMAIL_READER_URI } });
     expect(tools.every((tool) => !tool.name.includes("skill"))).toBe(true);
@@ -116,7 +116,7 @@ describe("a client without skills", () => {
 
 it("reading a skill gives no right", async () => {
   const { client, worker, token } = await open([], "2026");
-  expect(client.getInstructions()).not.toMatch(/reply_to_email|send/i);
+  expect(client.getInstructions()).not.toMatch(/reply_to_email|send_email|sendImmediately/);
   const result = (await readRpc(await rpc(worker, token, "tools/call", { name: "send_email", arguments: { to: ["sam@example.com"], subject: "x", textBody: "x" } })));
   expect(JSON.stringify(result)).toMatch(/not found|denied/i);
   await client.close();

@@ -1,49 +1,42 @@
 <!-- requires: list_calendar_events|create_calendar_event -->
 ---
 name: fastmail-calendar
-<!-- if: create_calendar_event -->
-description: Read and add events in the Fastmail calendar. Use to see the agenda, find an event, check if a time is free, or make an appointment or meeting, also from the text of an email.
-<!-- else -->
-description: Read events in the Fastmail calendar. Use to see the agenda, find an event, or check if a time is free. This connection cannot add events.
-<!-- end -->
+description: [[list_calendar_events create_calendar_event: Read and add]][[list_calendar_events !create_calendar_event: Read]][[!list_calendar_events: Add]] events in the Fastmail calendar. Use to [[list_calendar_events: see the agenda, find an event or check if a time is free]][[list_calendar_events create_calendar_event: , or to ]][[create_calendar_event: make an appointment or meeting, also from the text of an email]].[[!create_calendar_event:  This connection cannot add events.]][[!list_calendar_events:  This connection cannot see the calendar.]]
 ---
 
 # Calendar
 
-Some Fastmail accounts give no calendar access to this server. If a call says `Calendar access not available`, tell the user, and do not try again. `check_function_availability` shows it too.
-
-## Read
-
-- `list_calendars` gives the calendar IDs.
-- `list_calendar_events` lists events, for all calendars or for one `calendarId`.
-- `get_calendar_event` gives one event in full.
+If a call says `Calendar access not available`, the account gives no calendar access to this server. Tell the user, and do not try again.
 
 <!-- if: list_calendar_events -->
-- **There is no date filter, and the list starts with the oldest event.** The default is 50 events. If the last event is before the time that you need, raise `limit` and call again.
-- If you get exactly as many events as the `limit`, there can be more. Do not say that a time is free before you have seen the end of the list.
-- Use JSON for exact times. `format: "compact"` shows times in UTC and is only for an overview.
+## Read
+
+- `list_calendars` gives the calendar IDs, `list_calendar_events` the events of one or all calendars, and `get_calendar_event` one event in full.
+- **There is no date filter, and the list starts with the oldest event.** The default is 50 events. If you get as many events as the `limit`, there can be more: raise it and call again. Do not say that a time is free before you have seen the end of the list.
+- Use JSON for exact times. `format: "compact"` shows times in UTC.
 - Repeated events can be in the list one time only. Tell the user when you are not sure.
 <!-- end -->
 
 <!-- if: create_calendar_event -->
 ## Add an event
 
+<!-- if: list_calendar_events -->
 1. Get the `calendarId` with `list_calendars`. Ask the user if more than one fits.
-2. Make sure that you know the title, the day, the start, the end and the time zone. If no end is known, ask, or say which length you use.
-3. Call `create_calendar_event`.
-4. Read it back with `get_calendar_event`, and compare the times. Tell the user the day and the time.
-
-<!-- if: create_calendar_event -->
-- **`start` and `end` are ISO 8601 times.** There is no time zone parameter, so put the offset into the time: `2026-03-10T15:00:00-07:00`. Use the offset of that day (summer or winter time).
-- Look for an existing event at that time first, so that you do not add it two times.
+2. Look for an existing event at that time, so that you do not add it two times.
+<!-- else -->
+1. Ask the user for the `calendarId`. This connection cannot look it up, and cannot see if the time is free or the event is already there. Say so.
 <!-- end -->
+3. Make sure that you know the title, the day, the start, the end and the time zone. Ask for what is missing.
+4. Call `create_calendar_event`.
+5. Read it back with `get_calendar_event`, and compare the times.
+6. Tell the user the day and the time.
+
+- **`start` and `end` are ISO 8601 times.** There is no time zone parameter, so put the offset into the time: `2026-03-10T15:00:00-07:00`. Use the offset of that day (summer or winter time).
 <!-- if: event_guests -->
 - **`participants` can send an invitation by email to each guest.** Add guests only when the user asked to invite them.
-<!-- end -->
-<!-- if: create_calendar_event !event_guests -->
+<!-- else -->
 - **This connection cannot invite guests.** Leave out `participants`, and tell the user to add guests in Fastmail.
 <!-- end -->
-
 <!-- end -->
 
 ## Examples
@@ -66,14 +59,15 @@ List the events of one calendar:
 {"tool": "list_calendar_events", "arguments": {"calendarId": "C-work", "limit": 200}}
 ```
 
+<!-- if: create_calendar_event -->
 ## Errors
 
 | Answer contains | Do this |
 |---|---|
-| `Calendar access not available` | The account gives no calendar access. Tell the user. |
-<!-- if: create_calendar_event -->
-| `Calendar event creation not supported` | Fastmail refused it. Check the calendar ID and the times one time, then tell the user. |
-| `needs the send access level` or `participants needs Send` | Leave out `participants`, or the user connects again with Send. |
+| `Calendar event creation not supported` | Tell the user, with the calendar ID and the times that you used.[[list_calendar_events:  Before you try again, look if the event is there.]] |
+<!-- if: !event_guests -->
+| `needs the send access level` or `participants needs Send` | Guests need the Send right. Ask if the user wants the event without them. |
+<!-- end -->
 <!-- end -->
 
 ## Not possible
@@ -82,4 +76,4 @@ List the events of one calendar:
 
 ## Safety
 
-<!-- include: untrusted -->
+<!-- include: safety -->

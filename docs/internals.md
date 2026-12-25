@@ -105,6 +105,8 @@ Uses the same OAuth flow as `/mcp`.
 - `[[a b|c: text]]` inside a line keeps a claim only with the right that it needs. Use it for words that name no tool, such as "add a file to an existing draft" in a description.
 - `<!-- include: reply -->` puts in a shared rule.
 
+`skills/shared/safety.md` is in every skill and in the `instructions`, for all connections. Its rules have no condition and name no tool, so that nothing can leave them out. A skill does not offer a way around a missing tool that sends, deletes, shares or replaces more than the user asked for. It says what is not possible, and points to Fastmail.
+
 The text does not know the approval mode, because the CLI and OpenClaw skills cannot. It tells the model to read the answer of a send (`skills/shared/send-result.md`), and a test compares the words in that table with the real answers in each mode.
 
 Each example is a caption line that ends with a colon, then a `json` block with `tool` and `arguments`. The tests run it against the fake Fastmail, so use the IDs from `test/helpers/fake-fastmail.ts`.

@@ -42,14 +42,18 @@ export class FakeFastmail {
   calls: [string, Json][] = [];
   private blobs = new Map<string, { bytes: Uint8Array; type: string }>();
   private snapshots = new Map<string, Map<string, string[]>>();
-  /** The last created email for each creation id. */
+  /** Creation ids of the request that runs now. JMAP keeps them only for that request. */
   private made = new Map<string, string>();
+  /** Take each submission, but lose the answer and do not show the mail in Sent, as a slow server does. */
+  loseSubmissions = false;
   private counter = 300;
   private state = 0;
 
   constructor() {
     this.putBlob("B-invoice", new TextEncoder().encode(PDF), "application/pdf");
     this.putBlob("B-logo", new Uint8Array([137, 80, 78, 71]), "image/png");
+    this.putBlob("B-plan", new Uint8Array(3 * 1024 * 1024), "application/pdf");
+    this.putBlob("B-salaries", new TextEncoder().encode("name,salary\n"), "text/csv");
     const seed = (id: string, mailbox: string, fields: Json) => this.emails.set(id, {
       id, threadId: `T-${id}`, mailboxIds: { [mailbox]: true }, keywords: {}, to: [ALEX], cc: [], bcc: [], replyTo: null,
       attachments: [], messageId: [`${id.toLowerCase()}@mail.example.com`], inReplyTo: null, references: null, ...fields,
@@ -78,6 +82,12 @@ export class FakeFastmail {
       from: [address("news@example.com", "Example News")], subject: "Weekly news", keywords: { $seen: true },
       receivedAt: "2026-03-01T07:00:00Z", html: "<h1>Weekly news</h1><p>Nothing happened.</p>",
     });
+    // A file that is too large for an inline download, next to private text and a second file.
+    seed("M105", "P-inbox", {
+      from: [SAM], subject: "Floor plan and salaries", keywords: { $seen: true }, receivedAt: "2026-02-20T09:00:00Z",
+      text: "Hi Alex,\n\nHere is the floor plan. The salary list is only for you.\n\nSam",
+      attachments: [this.part("B-plan", "floor-plan.pdf"), this.part("B-salaries", "salaries.csv")],
+    });
     // In two folders, and already read and flagged.
     seed("M104", "P-inbox", {
       mailboxIds: { "P-inbox": true, "P-receipts": true }, keywords: { $seen: true, $flagged: true },
@@ -103,6 +113,18 @@ export class FakeFastmail {
     seed("D202", "P-drafts", {
       from: [ALEX], to: [KIM], subject: "Report", keywords: { $draft: true },
       receivedAt: "2026-03-04T12:00:00Z", text: "Hi Kim,\n\nHere is the report.\n\nAlex",
+    });
+    // Simple formatting, with words that make the server add a warning to the text.
+    seed("D203", "P-drafts", {
+      from: [ALEX], to: [KIM], subject: "Demo setup", keywords: { $draft: true }, receivedAt: "2026-03-04T13:00:00Z",
+      text: "Hi Kim,\n\nPlease run npm install before the demo.\nThe demo starts at 10.\n\nAlex",
+      html: "<p>Hi Kim,</p><p>Please <strong>run npm install</strong> before the demo.</p><p>The demo starts at 10.</p><p>Alex</p>",
+    });
+    // Formatting that Markdown cannot hold.
+    seed("D204", "P-drafts", {
+      from: [ALEX], to: [SAM], subject: "Party invitation", keywords: { $draft: true }, receivedAt: "2026-03-04T14:00:00Z",
+      text: "You are invited!\nThe party starts at 7 pm.",
+      html: '<div style="background:#fde;font-family:Georgia"><h1 style="color:#b05">You are invited!</h1><p style="font-size:18px">The party starts at 7 pm.</p></div>',
     });
     this.events.push({ id: "E-1", calendarId: "C-work", title: "Team call", description: "", start: "2026-03-09T09:00:00-07:00", end: "2026-03-09T09:30:00-07:00", location: "", participants: [] });
     this.changed();
@@ -145,6 +167,7 @@ export class FakeFastmail {
 
     const { methodCalls } = await request.json() as { methodCalls: [string, Json, string][] };
     const responses: [string, Json, string][] = [];
+    this.made.clear();
     for (const [name, args, id] of methodCalls) {
       this.calls.push([name, args]);
       try {
@@ -153,6 +176,7 @@ export class FakeFastmail {
         responses.push(["error", { type: "invalidArguments", description: String(error) }, id]);
       }
     }
+    if (this.loseSubmissions && methodCalls.some(([name]) => name === "EmailSubmission/set")) return new Response("Gateway Timeout", { status: 504 });
     return Response.json({ methodResponses: responses });
   }
 
@@ -223,7 +247,7 @@ export class FakeFastmail {
         const email = this.emails.get(emailId);
         if (!email) return { notCreated: { submission: { type: "invalidProperties", description: "emailId" } } };
         this.submissions.push({ emailId, envelope });
-        Object.assign(email, structuredClone(args.onSuccessUpdateEmail["#submission"]));
+        if (!this.loseSubmissions) Object.assign(email, structuredClone(args.onSuccessUpdateEmail["#submission"]));
         this.changed();
         return { created: { submission: { id: `S-${++this.counter}` } } };
       }

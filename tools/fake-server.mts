@@ -6,6 +6,7 @@
  *   npm run dev:fake                       # all levels
  *   npm run dev:fake -- --levels read      # a connection that can only read
  *   npm run dev:fake -- --approval off     # SEND_APPROVAL_MODE
+ *   npm run dev:fake -- --approval off --lose-submissions   # a send without a clear answer
  *   npm run dev:fake -- --disable SEND,DRAFT   # categories without access
  *
  * GET /state on the second address shows the mailboxes and the JMAP calls.
@@ -28,6 +29,7 @@ const { values } = parseArgs({ options: {
   levels: { type: "string", default: "read,write,send" },
   approval: { type: "string", default: "required" },
   disable: { type: "string", default: "" },
+  "lose-submissions": { type: "boolean", default: false },
 } });
 const port = Number(values.port);
 
@@ -38,6 +40,7 @@ const bundle = await build({
 });
 
 const fastmail = new FakeFastmail();
+fastmail.loseSubmissions = values["lose-submissions"]!;
 const worker = new Miniflare(convertV4MiniflareOptions({
   host: "127.0.0.1", port, modules: true, script: bundle.outputFiles[0].text,
   compatibilityDate: "2025-03-10", compatibilityFlags: ["nodejs_compat"],

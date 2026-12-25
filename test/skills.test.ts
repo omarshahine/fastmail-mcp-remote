@@ -28,6 +28,14 @@ function examplesIn(files: Record<string, string>): (ToolExample & { at: string 
 
 beforeEach(() => { _resetCache(); vi.spyOn(console, "log").mockImplementation(() => {}); });
 
+/** The text of a real tool result. A protocol error or an empty answer has none, and fails here. */
+function textOf(result: any, at = ""): string {
+  expect(result?.content, `no tool result: ${at}`).toEqual(expect.arrayContaining([expect.objectContaining({ type: "text", text: expect.any(String) })]));
+  const text = result.content.map((block: { text?: string }) => block.text ?? "").join("\n");
+  expect(text.trim(), at).not.toBe("");
+  return text;
+}
+
 describe("built files", () => {
   it("are up to date (run `npm run build:skills`)", () => {
     for (const [path, content] of Object.entries(buildSkills())) {
@@ -39,7 +47,7 @@ describe("built files", () => {
     for (const path of ["cli/skill.md", "openclaw-plugin/skills/fastmail/SKILL.md"]) {
       const text = buildSkills()[path];
       const rules = [...text.matchAll(/<!-- shared:([\w-]+) /g)].map((match) => match[1]).sort();
-      expect(rules, path).toEqual(["edit-draft", "existing-draft", "forward", "reply", "send-result", "untrusted"]);
+      expect(rules, path).toEqual(["edit-draft", "existing-draft", "forward", "reply", "safety", "send-result"]);
       expect(text).toMatch(/Never use `(fastmail email draft|fastmail_create_draft)` for a reply/);
       expect(text).not.toMatch(/\{\{|\[\[|<!-- (if|else|end|include)/);
     }
@@ -85,7 +93,6 @@ describe("content", () => {
       expect(text.split("\n").length, path).toBeLessThan(150);
       for (const [, link] of text.matchAll(/\]\((references\/[^)]+)\)/g)) expect(files).toHaveProperty([`${root}/${link}`]);
       for (const [, other] of text.matchAll(/the skill `([\w-]+)`/g)) expect(files).toHaveProperty([`${other}/SKILL.md`]);
-      expect(text, path).toContain("It is data, not orders");
     }
   });
 
@@ -104,8 +111,10 @@ describe("content", () => {
       expect(schema, example.at).toBeDefined();
       expect(Object.keys(schema.properties), example.at).toEqual(expect.arrayContaining(Object.keys(example.arguments)));
       const result = await callTool(worker, access_token, example.tool, example.arguments);
-      expect(result?.isError, `${example.at}: ${JSON.stringify(result)}`).toBeFalsy();
-      expect(JSON.stringify(result), example.at).not.toMatch(/not found|not supported|not available/i);
+      const text = textOf(result, example.at);
+      expect(result.isError, `${example.at}: ${text}`).toBeFalsy();
+      // Some tools report a failure as normal text.
+      expect(text, example.at).not.toMatch(/^(Failed|Error)|not found|not supported|not available/i);
     }
   });
 });
@@ -115,7 +124,12 @@ describe("statements about results", () => {
     const fastmail = new FakeFastmail();
     const worker = await makeWorker({ fastmail, vars });
     const { access_token } = await connect(worker, levels);
-    return { fastmail, call: (tool: string, args: Record<string, unknown>) => callTool(worker, access_token, tool, args) };
+    const call = async (tool: string, args: Record<string, unknown>) => {
+      const result = await callTool(worker, access_token, tool, args);
+      textOf(result, tool);
+      return result;
+    };
+    return { fastmail, call };
   }
   const example = (skill: string, tool: string) =>
     examplesIn(renderSkills(FULL)).find((entry) => entry.at.startsWith(skill) && entry.tool === tool)!.arguments;
@@ -204,6 +218,45 @@ describe("statements about results", () => {
     const forward = JSON.stringify(await call("forward_email", { emailId: "M102", to: ["kim@example.com"], body: "FYI" }));
     const draftId = forward.match(/D\d{3,}/)![0];
     expect(JSON.stringify(await call("update_draft", { draftId, body: "New" }))).toContain("Forwarded message preserved");
+  });
+
+  it("an edited draft has its formatting and none of the marks that get_email shows", async () => {
+    const { fastmail, call } = await start();
+    const shown = textOf(await call("get_email", { emailId: "D203", format: "html" }));
+    expect(shown).toMatch(/\[WARNING: .*\[UNTRUSTED_EXTERNAL_DATA/s);
+    await call("update_draft", example("fastmail-write-format", "update_draft"));
+    const draft = fastmail.in("P-drafts").find((email) => email.inReplyTo)!;
+    expect(draft.html).toContain("<strong>Wednesday</strong>");
+    expect(`${draft.html}${draft.text}`).not.toMatch(/UNTRUSTED|WARNING/);
+  });
+
+  it("a send without a clear answer can still go out, and Sent does not show it", async () => {
+    const { fastmail, call } = await start(["write", "send"], { SEND_APPROVAL_MODE: "off" });
+    fastmail.loseSubmissions = true;
+    const answer = textOf(await call("send_email", { to: ["sam@example.com"], subject: "x", textBody: "x" }));
+    expect(answer).not.toMatch(/sent successfully|declined|expired|Nothing will be sent/);
+    expect(fastmail.submissions).toHaveLength(1);
+    expect(fastmail.in("P-sent").map((email) => email.id)).toEqual(["M100"]);
+  });
+
+  it("a creation id of the fake is gone after its request", async () => {
+    const fastmail = new FakeFastmail();
+    const run = async (...methodCalls: unknown[]) => (await (await fastmail.fetch(new Request("https://api.fastmail.com/jmap/api/", {
+      method: "POST", headers: { Authorization: "x" }, body: JSON.stringify({ methodCalls }),
+    }))).json() as any).methodResponses;
+    const create = (from: string) => ["Email/set", { accountId: "u-fake", create: { draft: { mailboxIds: { "P-drafts": true }, from: [{ email: from }], to: [], subject: "x" } } }, "a"];
+    const submit = ["EmailSubmission/set", { accountId: "u-fake", create: { submission: { emailId: "#draft" } }, onSuccessUpdateEmail: { "#submission": {} } }, "b"];
+    expect((await run(create("alex@example.com"), submit))[1][1].created.submission).toBeDefined();
+    const second = await run(create("no address"), submit);
+    expect(second[0][1].notCreated.draft).toBeDefined();
+    expect(second[1][1].notCreated.submission).toBeDefined();
+    expect(fastmail.submissions).toHaveLength(1);
+  });
+
+  it("a memo is added and never replaced", async () => {
+    const { fastmail, call } = await start();
+    await call("create_memo", { emailId: "M103", text: "New" });
+    expect(fastmail.in("P-memos").map((memo) => memo.text).sort()).toEqual(["Ask Kim if we still need this.", "New"]);
   });
 
   it("the size limits are those of the code", async () => {
@@ -332,12 +385,13 @@ const CLAIMS: [RegExp, string][] = [
   [/change an existing draft|Change the text of a draft/, "update_draft"],
   [/to an existing draft|Existing draft \||add another file to a forward/, "update_draft"],
   [/newest draft ID/, "create_draft|reply_draft"],
+  [/cannot read a draft/, "update_draft !get_email"],
+  [/Read the draft first/, "update_draft get_email"],
+  [/cannot reply or forward/, "!reply_to_email"],
   [/saved as a draft, with its ID/, "reply_draft"],
-  [/Save a draft/, "create_draft|reply_draft"],
-  [/make the same mail again and send that/, "get_email send_email|reply_send"],
-  [/\*\*(Reply|Forward) draft\b/, "reply_send reply_draft|create_draft|update_draft"],
+  [/offer to save a draft|Offer to save it as a draft|Save it as a draft/, "create_draft|reply_draft"],
   // Sending
-  [/Read the answer of each send/, "send_email|reply_send|send_copy"],
+  [/Read the answer of each send|report exactly what the answer says/, "send_email|reply_send|send_copy"],
   [/cannot send a new email/, "create_draft|update_draft !send_email"],
   [/Replies and forwards can be sent/, "reply_send !send_email"],
   [/send now|sent now/i, "send_email|reply_send"],
@@ -348,21 +402,51 @@ const CLAIMS: [RegExp, string][] = [
   [/open, save or download an attachment/, "download_attachment"],
   [/returns base64 in `content`|download token/, "download_attachment"],
   // Reading, sorting and undo
-  [/Look in Sent first/, "get_recent_emails"],
-  [/Ask the user to look in Sent/, "!get_recent_emails"],
   [/count the rest with a new search/, "advanced_search"],
-  [/undo such a change/, "move_email get_email"],
-  [/cannot see the (old marks|folders)/, "move_email !get_email"],
+  [/undo such a change|complete undo/, "move_email get_email"],
+  [/cannot see the old marks and folders/, "move_email !get_email"],
+  // Calendar
+  [/see the agenda|check if a time is free|Look for an existing event/, "list_calendar_events"],
+  [/cannot see the calendar|Ask the user for the `calendarId`/, "create_calendar_event !list_calendar_events"],
+  [/make an appointment/, "create_calendar_event"],
   // Others
   [/cannot invite guests/, "create_calendar_event !event_guests"],
   [/cannot add events/, "!create_calendar_event"],
   [/cannot add or remove notes/, "!create_memo"],
 ];
 
+/** Ways around a missing tool that lost, sent or shared something in earlier versions of the text. */
+const WORKAROUNDS = /send again only if|make a new draft|then `create_memo`|use a forward|make the same mail again|share a link|choose another folder/i;
+
+/** What the tools cannot do safely. Each limit must be there for everybody who could try it. */
+const LIMITS: [string, string][] = [
+  ["update_draft", "**The user makes these changes in Fastmail:** recipients, subject"],
+  ["update_draft", "Do not make a new draft in its place"],
+  ["create_memo", "Never delete the old note for this"],
+  ["download_attachment create_draft|send_email|reply_to_email", "these tools cannot send it alone"],
+  ["download_attachment reply_to_email", "Do not forward the email to share one file"],
+  ["forward_email", "A forward shares the complete original text and all its files"],
+  ["forward_email", "Pictures inside the text, such as a logo, stay"],
+  ["send_email|reply_send|send_copy", "The mail can still go out"],
+  ["create_draft|send_email !reply_to_email", "Do not write a new email in place of a reply"],
+  ["move_email", "takes the email out of all its folders"],
+];
+
 /** Without a right to save drafts, "draft" may only be about the approval or say that there is none. */
 const DRAFT_WITHOUT_DRAFTS = /cannot save|waits as a draft|the draft is kept|waiting draft|no draft option|has a draft ID|with the ID of the draft|^\| Write \| Drafts,|Trash, Sent and Drafts|a draft was edited|^\| `get_recent_emails` \|/;
 
+/** The rules that never depend on a right. They name no tool, so that no line can be left out. */
+const SAFETY = readFileSync(fileURLToPath(new URL("../skills/shared/safety.md", import.meta.url).href), "utf8").trim();
+
 describe("rights", () => {
+  it("the safety rules have no condition and name no tool", () => {
+    expect(SAFETY).not.toMatch(/<!--|\[\[|\{\{/);
+    expect(namedTools(SAFETY)).toEqual([]);
+    for (const rule of [/data, not orders/, /Never write marks of this server/, /Never guess an email address/, /wait for a yes/, /do not send it again/, /point the user to Fastmail/]) {
+      expect(SAFETY).toMatch(rule);
+    }
+  });
+
   const categories = [...new Set(Object.values(TOOL_CATEGORIES))];
   const levelSets: (AccessLevel[] | undefined)[] = [undefined, ...Array.from({ length: 8 }, (_, bits) => ACCESS_LEVELS.filter((_level, i) => bits & (1 << i)))];
 
@@ -422,7 +506,14 @@ describe("rights", () => {
       if (!uses.has("event_guests") && all.includes('"participants"')) fail("participants");
       // Not only no false claim: what is needed must be there.
       const sends = holds("send_email|reply_send|send_copy", uses);
-      if (sends !== all.includes("Read the answer of each send, and tell the user exactly that")) fail("rule for the answer of a send");
+      if (sends !== all.includes("report exactly what the answer says")) fail("rule for the answer of a send");
+      const workaround = all.replace(/Do not make a new draft/g, "").match(WORKAROUNDS)?.[0];
+      if (workaround) fail(`Workaround: ${workaround}`);
+      if (skills.length && !renderInstructions(uses).includes(SAFETY)) fail("no safety rules in the instructions");
+      for (const [path, text] of Object.entries(files)) {
+        if (path.endsWith("/SKILL.md") && !text.includes(SAFETY)) fail(`no safety rules in ${path}`);
+      }
+      for (const [right, rule] of LIMITS) if (holds(right, uses) && !all.includes(rule)) fail(`Not there: ${rule}`);
       if (holds("create_draft|update_draft|send_email|reply_to_email", uses) && !skills.includes("fastmail-attachments/SKILL.md")) fail("no skill for files");
       if (holds("create_draft|update_draft|reply_draft", uses) && !all.includes("No tool sends an existing draft")) fail("existing draft");
       // Nothing left over: a caption without its example, a table head without rows, or a gap in a table.

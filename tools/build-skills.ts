@@ -9,7 +9,7 @@
  */
 
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { TOOL_LEVELS } from "../src/access-levels";
 import { applyConditions, FLAGS } from "../src/skills/render";
@@ -17,41 +17,43 @@ import { applyConditions, FLAGS } from "../src/skills/render";
 const ROOT = fileURLToPath(new URL("..", import.meta.url).href);
 
 type Names = Record<
-  "reply" | "forward" | "send_email" | "create_draft" | "update_draft" | "send_now" | "reply_all" | "quote_source" | "no_quote",
+  "reply" | "forward" | "create_draft" | "update_draft" | "send_now" | "reply_all" | "no_quote" | "no_files" | "markdown" | "raw_view",
   string
 >;
 
 const MCP: Names = {
   reply: "`reply_to_email`",
   forward: "`forward_email`",
-  send_email: "`send_email`",
   create_draft: "`create_draft`",
   update_draft: "`update_draft`",
   send_now: "Pass `sendImmediately: true`",
   reply_all: "Pass `replyAll: true`",
-  quote_source: "`replyToEmailId`",
   no_quote: "`excludeQuote: true`",
+  no_files: "`includeAttachments: false`",
+  markdown: "`markdownBody`",
+  raw_view: "`get_email` with `format: \"html\"`",
 };
 
 const SURFACES: Record<string, Names> = {
   "cli/skill.md": {
     reply: "`fastmail email reply <id>`",
     forward: "`fastmail email forward <id>`",
-    send_email: "`fastmail email send`",
     create_draft: "`fastmail email draft`",
     update_draft: "`fastmail email update-draft <draftId>`",
     send_now: "Pass `--send`",
     reply_all: "Pass `--all`",
-    quote_source: "`--reply-to <sourceEmailId>`",
     no_quote: "`--no-quote`",
+    no_files: "`--no-attachments`",
+    markdown: "`--markdown`",
+    raw_view: "`fastmail email <id> --raw`",
   },
   "openclaw-plugin/skills/fastmail/SKILL.md": {
     ...MCP,
     reply: "`fastmail_reply_to_email`",
     forward: "`fastmail_forward_email`",
-    send_email: "`fastmail_send_email`",
     create_draft: "`fastmail_create_draft`",
     update_draft: "`fastmail_update_draft`",
+    raw_view: "`fastmail_get_email` with `format: \"html\"`",
   },
 };
 
@@ -64,15 +66,20 @@ function shared(rule: string, names: Names): string {
   });
 }
 
+function withShared(text: string): string {
+  return text.replace(/^<!-- include: ([\w-]+) -->$/gm, (_match, rule: string) => shared(rule, MCP));
+}
+
 function skillFiles(name: string): Record<string, string> {
   const root = join(ROOT, "skills/mcp", name);
   const paths = readdirSync(root, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile() && entry.name.endsWith(".md"))
-    .map((entry) => relative(root, join(entry.parentPath, entry.name)))
+    // The paths are resource addresses, so they have "/" also on Windows.
+    .map((entry) => relative(root, join(entry.parentPath, entry.name)).split(sep).join("/"))
     .sort();
   return Object.fromEntries(paths.map((path) => [
     path,
-    read(`skills/mcp/${name}/${path}`).replace(/^<!-- include: ([\w-]+) -->$/gm, (_match, rule: string) => shared(rule, MCP)),
+    withShared(read(`skills/mcp/${name}/${path}`)),
   ]));
 }
 
@@ -90,7 +97,7 @@ function generatedModule(): string {
     "export const SKILLS: { name: string; requires: string; files: Record<string, string> }[] =",
     `${JSON.stringify(skills, null, 2)};`,
     "",
-    `export const INSTRUCTIONS = ${JSON.stringify(read("skills/instructions.md"))};`,
+    `export const INSTRUCTIONS = ${JSON.stringify(withShared(read("skills/instructions.md")))};`,
     "",
   ].join("\n");
 }

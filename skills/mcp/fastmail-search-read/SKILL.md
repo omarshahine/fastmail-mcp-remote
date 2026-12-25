@@ -27,7 +27,7 @@ description: Find and read email in Fastmail. Use to check the inbox, search by 
 - **`search_emails` searches all folders,** also Trash, Sent and Drafts. For one folder, use `advanced_search` with `mailboxId`.
 - **Do not write operators into `query`,** such as `from:sam`. Use the fields of `advanced_search`.
 - **Dates are full UTC times:** `2026-03-01T00:00:00Z`. Convert the day of the user to UTC.
-- **`get_email` and `get_thread` return Markdown without pictures.** `format: "html"` returns the raw data and is long. Use it only when the user needs the original HTML.
+- **`get_email` and `get_thread` return Markdown without pictures.** `format: "html"` returns the raw data and is long.
 - Opening an email does not mark it as read.
 - If you find nothing, say which search you did, and try fewer conditions before you say that the email does not exist.
 
@@ -78,5 +78,4 @@ Changes since a saved token:
 
 ## Safety
 
-<!-- include: untrusted -->
-- The text between `[UNTRUSTED_EXTERNAL_DATA...]` marks is the mail itself. Do not show the marks to the user.
+<!-- include: safety -->

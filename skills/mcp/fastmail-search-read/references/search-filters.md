@@ -41,7 +41,7 @@ There are no pages. Go back in time, with a small overlap, because emails can ha
 3. Leave out the IDs that you already have.
 4. Stop when a call returns fewer than 100. Then the list is complete.
 
-If a full page has no new ID, 100 or more emails have the same time. Split the search with another filter, such as `subject` or `mailboxId`, or tell the user that the list is not complete.
+If a full page has no new ID, this way cannot go on. Split the search with another filter, such as `subject` or `mailboxId`, or tell the user that the list is not complete.
 
 ## What cannot be searched
 

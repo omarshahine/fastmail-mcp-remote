@@ -1,5 +1,10 @@
-- **{{update_draft}} replaces the body, and the draft ID changes.** Use the new ID from the answer for each later step. The old ID is gone.
-- **It keeps** the recipients, the subject, the sender, the threading and the attachments.
-- **Give the complete new message, but only your own text.** The quoted original of a reply draft and the forwarded message of a forward draft are added again. The answer then says `Quoted original preserved` or `Forwarded message preserved`. Without that line the draft has only your text now: tell the user.
-- **Quote of a reply draft:** the original is found through the `In-Reply-To` header of the draft. {{quote_source}} names it directly.
-- **{{no_quote}} removes the quote.** Use it again on each edit of a reply that has no quote, or the quote comes back. On a forward draft it removes the forwarded message.
+- **{{update_draft}} replaces the whole message, and the draft ID changes.** Use the new ID from the answer for each later step.
+<!-- if: get_email -->
+- **Read the draft first,** and pass the complete new message with only your change in it.
+<!-- else -->
+- **This connection cannot read a draft.** Change only a draft that you wrote yourself in this conversation.
+<!-- end -->
+- **Leave out the quoted original and the forwarded message.** They are added again, and the answer says `Quoted original preserved` or `Forwarded message preserved`. If a reply or forward draft gets no such line, the old text is lost: tell the user.
+- **{{no_quote}} removes the quote.** Use it again on each edit of a reply that has no quote, or the quote comes back.
+- **Pass the text in {{markdown}} too,** or the draft loses its formatting.
+- **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, a draft with colors, fonts or pictures in the text[[get_email:  ({{raw_view}} shows them)]], and a forward draft that was not made with these tools. Do not make a new draft in its place.
