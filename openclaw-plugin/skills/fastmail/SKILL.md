@@ -35,7 +35,7 @@ The `fastmail` CLI must be installed and authenticated before using these tools.
 |------|---------|
 | `fastmail_send_email` | Send a NEW email (text, HTML, or markdown body) |
 | `fastmail_create_draft` | Create a NEW draft (no source email). **Never use for replies.** |
-| `fastmail_update_draft` | Edit an existing draft's body. **The draft ID changes** — use the returned new ID afterward. |
+| `fastmail_update_draft` | Edit the text of an existing draft. It cannot add files: the user attaches them in Fastmail. **The draft ID changes** — use the returned new ID afterward. |
 | `fastmail_reply_to_email` | Reply to an email. Use this for ALL replies — draft OR send. |
 | `fastmail_forward_email` | Forward an email with its complete text and all files. Use this for ALL forwards. |
 
@@ -44,7 +44,7 @@ The `fastmail` CLI must be installed and authenticated before using these tools.
 <!-- shared:forward built from skills/shared/forward.md, do not edit here -->
 - **For forwards, ALWAYS use `fastmail_forward_email`.** Never rebuild a forward as a new email with a pasted "Forwarded message" header. That retypes the original, breaks its layout and drops the attachments.
 - **A forward shares the complete original text and all its files.** Your text is only the note above it. If the user wants to share only one file or a part of the text, do not forward.
-- **`includeAttachments: false` leaves out only the file attachments.** Pictures inside the text, such as a logo, stay in the forward.
+- **`includeAttachments: false` leaves out only the file attachments.** Pictures inside the text, such as a logo, stay in the forward. If one cannot stay, the answer says so.
 - **A draft is the default.** Pass `sendImmediately: true` only when the user explicitly asked to send now, and confirm once more before you do.
 <!-- /shared -->
 
@@ -87,8 +87,8 @@ The `fastmail` CLI must be installed and authenticated before using these tools.
 - **`fastmail_update_draft` replaces the whole message, and the draft ID changes.** Use the new ID from the answer for each later step.
 - **Read the draft first,** and pass the complete new message with only your change in it.
 - **Leave out the quoted original and the forwarded message.** The one in the draft stays as it is, also when the user made it shorter. The answer says `Quoted original preserved` or `Forwarded message preserved`.
-- **If the answer says `was not changed`,** the message and the quote cannot be separated safely, for example after a change in Fastmail. The old draft is still there. The user makes the change in Fastmail.
-- **`excludeQuote: true` removes the quoted or forwarded message.** Use it only when the user wants that.
+- **If the answer says `was not changed`,** the old draft is still there. It is not certain where the message ends and the quote begins, for example after a change in Fastmail, or in a reply without a quote. The user makes the change in Fastmail.
+- **`excludeQuote: true` replaces the complete old text, with the quoted or forwarded message.** Use it only when the user wants that quote removed, or when you read the complete draft and it has no quote.
 - **Pass the text in `markdownBody` too,** or the draft loses its formatting. If the answer has a `Warning`, tell the user.
 - **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, and a draft with colors, fonts or pictures in the text (`fastmail_get_email` with `format: "html"` shows them). Do not make a new draft in its place.
 <!-- /shared -->

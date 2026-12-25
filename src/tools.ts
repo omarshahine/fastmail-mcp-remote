@@ -39,7 +39,7 @@ import {
   type SendApprovalRecord,
   type SendApprovalRequestState,
 } from "./send-approval";
-import { editWarnings, escapeHtml, findQuote, FORWARD_SEPARATOR, readDraftBody, replyQuoteHtml } from "./draft-body";
+import { canRebuild, editWarnings, escapeHtml, findQuote, forwardBlock, oneSpace, plainDiv, quotedPre, readDraftBody, readSourceBody, replyQuoteHtml, type SourceProblem } from "./draft-body";
 import { inlineReplyApprovalEnabled, isInlineReplyEligible } from "./inline-approval";
 import { executeApprovedSend } from "./send-execution";
 import { attachmentFilename } from "./attachment-filename";
@@ -422,7 +422,7 @@ function requiresServerApproval(ctx: ToolContext): boolean {
  * button. `update_draft` later finds this quote in the draft with `findQuote` and
  * keeps it; it uses this function only to add a quote to a draft that has none.
  */
-function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: string } {
+function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: string; attribution: string; problem: SourceProblem } {
   const originalFrom = original.from?.[0];
   const senderName = originalFrom?.name || originalFrom?.email || "Unknown";
   const senderEmail = originalFrom?.email || "";
@@ -439,27 +439,24 @@ function buildReplyQuotes(original: any): { quotedText: string; quotedHtml: stri
     hour12: true,
   });
 
-  const bodyValues = original.bodyValues as Record<string, { value: string }> | undefined;
-  const textPartId = original.textBody?.[0]?.partId;
-  const htmlPartId = original.htmlBody?.[0]?.partId;
-  const originalTextBody =
-    (textPartId && bodyValues?.[textPartId]?.value) || (bodyValues ? Object.values(bodyValues)[0]?.value : "") || "";
+  const { text, html, problem } = readSourceBody(original);
+  const attribution = `On ${dateStr}, at ${timeStr}, ${senderName} <${senderEmail}> wrote:`;
+  const quotedText = `\n\n${attribution}\n\n${text.split("\n").map((line) => `> ${line}`).join("\n")}`;
+  return { quotedText, quotedHtml: replyQuoteHtml(attribution, html ?? quotedPre(text)), attribution, problem };
+}
 
-  const quotedLines = originalTextBody
-    .split("\n")
-    .map((line: string) => `> ${line}`)
-    .join("\n");
-  const quotedText = `\n\nOn ${dateStr}, at ${timeStr}, ${senderName} <${senderEmail}> wrote:\n\n${quotedLines}`;
+/** For an answer about a message whose original could not be read in full. */
+function originalWarning(problem: SourceProblem): string {
+  if (!problem) return "";
+  return problem === "missing"
+    ? "\nWarning: Fastmail did not give the complete text of the original email, so a part of it is missing in this message. Compare it with the original."
+    : "\nWarning: Fastmail could not read some characters of the original email, so they can be wrong in this message.";
+}
 
-  const originalHtmlBody = (htmlPartId && bodyValues?.[htmlPartId]?.value) || "";
-
-  const quotedContent =
-    originalHtmlBody ||
-    `<pre style="white-space: pre-wrap; font-family: inherit;">${originalTextBody.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>`;
-
-  const quotedHtml = replyQuoteHtml(`On ${dateStr}, at ${timeStr}, ${senderName} &lt;${senderEmail}&gt; wrote:`, quotedContent);
-
-  return { quotedText, quotedHtml };
+function assertSendable(problem: SourceProblem): void {
+  if (problem === "missing") {
+    throw new Error("Fastmail did not give the complete text of the original email, so a part of it would be missing. Nothing was sent. Save a draft with sendImmediately: false, and let the user check it.");
+  }
 }
 
 /**
@@ -487,7 +484,7 @@ function formatAddressList(addrs: any[] | null | undefined): string {
  * Every header value comes from a third party, so each one is HTML-escaped. The
  * original HTML body is carried over verbatim — that is what forwarding means.
  */
-function buildForwardBlock(original: any): { forwardText: string; forwardHtml: string } {
+function buildForwardBlock(original: any): { forwardText: string; forwardHtml: string; problem: SourceProblem } {
   const receivedDate = new Date(original.receivedAt);
   const dateStr = Number.isNaN(receivedDate.getTime())
     ? ""
@@ -511,34 +508,10 @@ function buildForwardBlock(original: any): { forwardText: string; forwardHtml: s
     ["Cc", formatAddressList(original.cc)],
   ];
   const presentHeaders = headers.filter(([, value]) => value);
-  const separator = FORWARD_SEPARATOR;
 
-  const bodyValues = original.bodyValues as Record<string, { value: string }> | undefined;
-  const textPart = original.textBody?.[0];
-  const htmlPartId = original.htmlBody?.find((part: any) => part.type === "text/html")?.partId;
-  const originalHtmlBody = (htmlPartId && bodyValues?.[htmlPartId]?.value) || "";
-  // Fastmail lists the HTML part under textBody for HTML-only mail; never put raw
-  // markup in the plain-text alternative.
-  const rawText = (textPart?.partId && bodyValues?.[textPart.partId]?.value) || "";
-  const originalTextBody =
-    textPart?.type === "text/html" ? htmlToMarkdown(rawText) : rawText || (originalHtmlBody ? htmlToMarkdown(originalHtmlBody) : "");
-
-  const forwardText = `\n\n${separator}\n${presentHeaders.map(([k, v]) => `${k}: ${v}`).join("\n")}\n\n${originalTextBody}`;
-
-  const headerHtml = presentHeaders.map(([k, v]) => `<b>${k}:</b> ${escapeHtml(v)}<br>`).join("\n");
-  const originalContent =
-    originalHtmlBody || `<div style="white-space: pre-wrap;">${escapeHtml(originalTextBody)}</div>`;
-  const forwardHtml = `
-<br><br>
-<div>${separator}<br>
-${headerHtml}
-</div>
-<br>
-<div>
-${originalContent}
-</div>`;
-
-  return { forwardText, forwardHtml };
+  const { text, html, problem } = readSourceBody(original);
+  const block = forwardBlock(presentHeaders, text, html ?? plainDiv(text));
+  return { forwardText: block.text, forwardHtml: block.html, problem };
 }
 
 /** The original email's attachments (including inline cid: images), re-referenced by blobId. */
@@ -1043,16 +1016,18 @@ export function registerAllTools(
 
           let quotedText = "";
           let quotedHtml = "";
+          let problem: SourceProblem = null;
 
           if (!excludeQuote) {
-            ({ quotedText, quotedHtml } = buildReplyQuotes(original));
+            ({ quotedText, quotedHtml, problem } = buildReplyQuotes(original));
           }
+          if (sendImmediately) assertSendable(problem);
 
           const finalTextBody = body + quotedText;
           const replyHtml = markdownBody ? await renderMarkdown(markdownBody) : htmlBody;
           const finalHtmlBody = replyHtml
             ? `<div>${replyHtml}</div>${quotedHtml}`
-            : `<div style="white-space: pre-wrap;">${body.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>${quotedHtml}`;
+            : `${plainDiv(body)}${quotedHtml}`;
 
           const reply = {
             to: toRecipients,
@@ -1075,12 +1050,12 @@ export function registerAllTools(
             }
             const submissionId = await client.sendEmail(reply);
             return sentResult(
-              `Reply sent successfully. Submission ID: ${submissionId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}`,
+              `Reply sent successfully. Submission ID: ${submissionId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}${originalWarning(problem)}`,
             );
           } else {
             const draftId = await client.createDraft(reply);
             return draftResult(
-              `Reply draft created successfully. Draft ID: ${draftId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}\nSubject: ${subject}`,
+              `Reply draft created successfully. Draft ID: ${draftId}\nTo: ${toRecipients.join(", ")}${ccRecipients.length > 0 ? `\nCC: ${ccRecipients.join(", ")}` : ""}\nSubject: ${subject}${originalWarning(problem)}`,
               draftId,
             );
           }
@@ -1146,7 +1121,8 @@ export function registerAllTools(
           // for the user's own mailbox without making it look like a reply.
           const references = [...(original.references || []), ...(original.messageId || [])];
 
-          const { forwardText, forwardHtml } = buildForwardBlock(original);
+          const { forwardText, forwardHtml, problem } = buildForwardBlock(original);
+          if (sendImmediately) assertSendable(problem);
           const noteHtml = markdownBody ? await renderMarkdown(markdownBody) : htmlBody;
           // The note is optional in every format; derive the plain-text alternative
           // from whichever one was given so text-only clients still see it.
@@ -1157,9 +1133,13 @@ export function registerAllTools(
             : `<div style="white-space: pre-wrap;">${escapeHtml(note)}</div>${forwardHtml}`;
 
           // Inline images referenced by cid: in the body must always travel with it.
-          const existingAttachments = forwardedAttachments(original).filter(
+          const allFiles = forwardedAttachments(original);
+          const existingAttachments = allFiles.filter(
             (att: any) => includeAttachments || (att.cid && att.disposition === "inline"),
           );
+
+          const inBody = new Set([...(original.textBody ?? []), ...(original.htmlBody ?? [])].map((part: any) => part.blobId));
+          const leftOut = allFiles.filter((att: any) => inBody.has(att.blobId) && !existingAttachments.includes(att)).length;
 
           const message = {
             to,
@@ -1172,7 +1152,7 @@ export function registerAllTools(
             existingAttachments,
             references: references.length > 0 ? references : undefined,
           };
-          const summary = `To: ${to.join(", ")}${cc?.length ? `\nCC: ${cc.join(", ")}` : ""}${bcc?.length ? `\nBCC: ${bcc.join(", ")}` : ""}\nSubject: ${subject}\nAttachments: ${existingAttachments.length}`;
+          const summary = `To: ${to.join(", ")}${cc?.length ? `\nCC: ${cc.join(", ")}` : ""}${bcc?.length ? `\nBCC: ${bcc.join(", ")}` : ""}\nSubject: ${subject}\nAttachments: ${existingAttachments.length}${leftOut > 0 ? `\nWarning: ${leftOut} picture(s) or other media that stood between or after the text were left out, because includeAttachments is false.` : ""}`;
 
           if (sendImmediately) {
             if (requiresServerApproval(ctx)) {
@@ -1180,11 +1160,11 @@ export function registerAllTools(
               return await prepareSendApproval(ctx, extra, "forward_email", draftId);
             }
             const submissionId = await client.sendEmail(message);
-            return sentResult(`Forward sent successfully. Submission ID: ${submissionId}\n${summary}`);
+            return sentResult(`Forward sent successfully. Submission ID: ${submissionId}\n${summary}${originalWarning(problem)}`);
           }
 
           const draftId = await client.createDraft(message);
-          return draftResult(`Forward draft created successfully. Draft ID: ${draftId}\n${summary}`, draftId);
+          return draftResult(`Forward draft created successfully. Draft ID: ${draftId}\n${summary}${originalWarning(problem)}`, draftId);
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error);
           return sendToolError(`Failed to forward email: ${errorMessage}`);
@@ -1349,7 +1329,7 @@ export function registerAllTools(
   if (shouldRegister("update_draft")) {
     server.tool(
       "update_draft",
-      "Edit the message of an existing draft, or add files to it, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. To ONLY add files, pass `attachments` without `body`: the message stays exactly as it is. For a reply or forward draft, provide only your message text: the quoted original or forwarded message that is in the draft now stays beneath it, unchanged. If the draft has a quote that cannot be separated from the message with certainty (for example, because it was made or changed in another mail app), nothing is changed and the answer says so. Only messages in Drafts can be edited.",
+      "Edit the message of an existing draft, or add files to it, including reply drafts created by `reply_to_email` and forward drafts created by `forward_email`. JMAP email bodies are immutable, so this creates a replacement draft and deletes the old one — THE DRAFT ID CHANGES. Use the returned new draft ID for any further edits. Recipients, subject, sender identity, threading, and existing attachments are preserved automatically. To ONLY add files, pass `attachments` without `body`: the message stays as it is, or nothing is changed if it cannot be kept exactly. For a reply or forward draft, provide only your message text: the quoted original or forwarded message that is in the draft now stays beneath it, unchanged. If it is not certain where the message ends and a quote begins (for example, after a change in another mail app, or in a reply draft without a quote), nothing is changed and the answer says so. Only messages in Drafts can be edited.",
       {
         draftId: z.string().describe("ID of the draft to edit."),
         body: z.string().optional().describe("The new message body (plain text). It replaces the whole message; for a reply or forward draft, provide only your message, without the quote. Leave it out to only add attachments and keep the message. Required with markdownBody or htmlBody."),
@@ -1362,11 +1342,11 @@ export function registerAllTools(
         replyToEmailId: z
           .string()
           .optional()
-          .describe("Only for a draft that has no quote: ID of the email whose complete text is added as the quoted original beneath your message. A quote that is already in the draft is kept as it is, and this ID is not used."),
+          .describe("Only for a draft that is not a reply and has no quote: ID of the email whose complete text is added as the quoted original beneath your message. A quote from this email that is already in the draft is kept as it is. If the draft has another quote, nothing is changed."),
         excludeQuote: z
           .boolean()
           .default(false)
-          .describe("If true, remove the quoted or forwarded message: your body becomes the entire draft. Default keeps the one that is in the draft."),
+          .describe("If true, your body replaces the complete old text, with any quoted or forwarded message in it. Default keeps the one that is in the draft."),
       },
       async ({ draftId, body, htmlBody, markdownBody, replyToEmailId, excludeQuote, attachments }) => {
         try {
@@ -1396,8 +1376,8 @@ export function registerAllTools(
               throw new Error(`${unchanged} \`body\` is required to change the message. Leave out all other body and quote parameters to only add files.`);
             }
             if (!attachments?.length) throw new Error(`${unchanged} Pass a new \`body\`, or \`attachments\` to add.`);
-            if (!old.complete) {
-              throw new Error(`${unchanged} Its message has several parts and cannot be kept exactly. Add the file in Fastmail.`);
+            if (!canRebuild(old)) {
+              throw new Error(`${unchanged} Its message cannot be kept exactly, because Fastmail did not give all of it, or it has several texts or a picture outside the HTML. Add the file in Fastmail.`);
             }
             const newDraftId = await client.updateDraft({ draftId, textBody: old.text ?? "", htmlBody: old.html, draft, attachments });
             return updated(newDraftId, [`Added ${attachments.length} file(s). The message is the same as before.`]);
@@ -1406,32 +1386,52 @@ export function registerAllTools(
             throw new Error(`${unchanged} \`body\` is empty. To add files and keep the message, leave out \`body\`.`);
           }
 
+          const source = async (id: string) => {
+            try {
+              return await client.getEmailById(id);
+            } catch (error) {
+              throw new Error(`${unchanged} Email ${id} cannot be read from Fastmail: ${error instanceof Error ? error.message : String(error)}`);
+            }
+          };
           const quote = findQuote(draft, old);
           let quotedText = "";
           let quotedHtml = "";
+          let head = "";
           let quoteNote: string;
-          if (excludeQuote) {
-            quoteNote = quote.kind === "none"
-              ? "Your text is now the complete message."
-              : "The quoted or forwarded message was removed, because excludeQuote is true. All files of the draft are still attached.";
+          if (quote.kind === "unclear" && quote.reason === "unreadable") {
+            throw new Error(`${unchanged} Fastmail did not give its complete text. The user can edit it in Fastmail.`);
+          } else if (excludeQuote && quote.kind !== "none") {
+            quoteNote = "Your text is now the complete message. The complete old text was replaced, and any quoted or forwarded message in it was removed, because excludeQuote is true. All files of the draft are still attached.";
           } else if (quote.kind === "unclear") {
-            throw new Error(`${unchanged} It has a quoted or forwarded message that cannot be separated from the user's message with certainty. The user can edit the draft in Fastmail. Only if the user wants the quoted or forwarded message removed: pass the complete new text with excludeQuote: true.`);
+            throw new Error(`${unchanged} ${quote.reason === "parts"
+              ? "Its message has several texts, so it is not certain which one the new text replaces."
+              : "It is a reply, or it has signs of a quoted or forwarded message, and it is not certain where the user's own message ends."} The user can edit it in Fastmail. Only if the complete old text can go, with any quote in it: pass the complete new text with excludeQuote: true.`);
           } else if (quote.kind === "none") {
-            if (replyToEmailId) {
-              ({ quotedText, quotedHtml } = buildReplyQuotes(await client.getEmailById(replyToEmailId)));
-              quoteNote = `The draft had no quote. The complete text of email ${replyToEmailId} was added as the quoted original.`;
-            } else {
-              quoteNote = "No quoted or forwarded message was found in the old draft, so your text is now the complete message.";
+            quoteNote = "Your text is now the complete message. The complete old text was replaced, and no quoted or forwarded message was recognized in it.";
+            if (replyToEmailId && !excludeQuote) {
+              const added = buildReplyQuotes(await source(replyToEmailId));
+              if (added.problem) throw new Error(`${unchanged} Fastmail did not give the complete text of email ${replyToEmailId}, so it cannot be quoted. The user can edit the draft in Fastmail.`);
+              ({ quotedText, quotedHtml } = added);
+              quoteNote = `The complete old text was replaced, and no quoted or forwarded message was recognized in it. The complete text of email ${replyToEmailId} was added as the quoted original.`;
             }
           } else {
-            ({ text: quotedText, html: quotedHtml } = quote);
+            if (replyToEmailId) {
+              const named = await source(replyToEmailId);
+              const same = quote.kind === "reply"
+                && (named.messageId?.some((id: string) => draft.inReplyTo?.includes(id)) || oneSpace(buildReplyQuotes(named).attribution) === oneSpace(quote.names));
+              if (!same) {
+                throw new Error(`${unchanged} It already has a quoted or forwarded message, and it is not certain that this comes from email ${replyToEmailId}. Leave out replyToEmailId to keep the one that is there, or make a new reply to that email. The user can also edit the draft in Fastmail.`);
+              }
+            }
+            ({ text: quotedText, html: quotedHtml, head } = quote);
             quoteNote = `${quote.kind === "forward" ? "Forwarded message" : "Quoted original"} preserved beneath your message. It is the one that was in the draft, unchanged.`;
           }
 
           const replyHtml = markdownBody ? await renderMarkdown(markdownBody) : htmlBody;
-          const finalHtmlBody = replyHtml
-            ? `<div>${replyHtml}</div>${quotedHtml}`
-            : `<div style="white-space: pre-wrap;">${body.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>${quotedHtml}`;
+          const newMessage = replyHtml
+            ? `<div>${replyHtml}</div>`
+            : plainDiv(body);
+          const finalHtmlBody = `${head}${newMessage}${quotedHtml}`;
 
           const newDraftId = await client.updateDraft({
             draftId,

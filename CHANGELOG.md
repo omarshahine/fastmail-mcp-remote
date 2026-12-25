@@ -27,15 +27,21 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 - `update_draft` keeps the quoted original that is in the draft. Before, it built the
   quote again from the source email: text that the user had taken out came back, and
-  the quote was lost when the source was gone. If the quote cannot be separated from
-  the message with certainty, the draft is not changed. A reply draft without a quote
-  no longer gets one, unless `replyToEmailId` is given.
+  the quote was lost when the source was gone. If it is not certain where the message
+  ends and a quote begins, or if the text is not complete, the draft is not changed.
+  This is also so for a reply draft without a quote: pass `excludeQuote: true` with the
+  complete text. `replyToEmailId` adds a quote only to a draft that is not a reply and
+  has none, and it does not replace a quote from another email.
+- `reply_to_email`, `forward_email` and `update_draft` quote all texts of the original,
+  for example before and after a picture. Before, it was only the first one. If Fastmail
+  does not give the complete text, the answer says so, and nothing is sent directly.
+- Header values are treated as text in HTML quotes.
 - `update_draft` keeps the Reply-To address of a draft, and warns when formatting or
   pictures in the text are lost.
 - `fastmail updates` says when its list is not complete.
 
 ### Changed
-- `update_draft` can add files without `body`. The message then stays as it is.
+- `update_draft` can add files without `body`. The message then stays as it is, or the draft is not changed.
 - MCP packages: client and server 2.6.0, sdk 1.32.2, agents 0.38.1.
 - The CLI and OpenClaw skills take the shared rules for replies, forwards, draft
   edits, sending and safety from `skills/shared/`.

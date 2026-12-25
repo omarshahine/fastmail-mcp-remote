@@ -241,9 +241,19 @@ Replies with attachments use the browser review page when send approval is requi
 
 ### Editing Drafts
 
-Use `update_draft` with the current draft ID and your revised message. It returns a new draft ID. For replies and forwards, provide your own message text. The quoted or forwarded message that is in the draft stays beneath it, unchanged, also when you made it shorter or deleted the original email.
+Use `update_draft` with the current draft ID and your complete revised message. It returns a new draft ID. For replies and forwards, provide your own message text. The quoted or forwarded message that is in the draft stays beneath it, unchanged, also when you made it shorter or deleted the original email.
 
-If the tool cannot tell with certainty where your message ends and the quote begins (mostly after another mail app saved the draft), it changes nothing and says so. To only add files, leave out `body`: the message stays exactly as it is.
+The tool changes the text only if it is certain where your message ends and the quote begins, or if the draft has no sign of a quote or reply. In all other cases it changes nothing and says so:
+
+- Another mail app saved the draft, so the quote looks different.
+- It is a reply draft without a quote.
+- Your message has a second quote, or a line such as "On ... wrote:".
+- The draft has only HTML and a quote, or it has several texts, for example around a picture.
+- Fastmail did not give the complete text.
+
+Then edit the draft in Fastmail. If the complete old text can go, pass the complete new text with `excludeQuote: true` (not for the last case).
+
+To only add files, leave out `body`: the message stays as it is. If the draft has a picture that is not part of its HTML, or several texts, add the file in Fastmail.
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
@@ -251,8 +261,8 @@ If the tool cannot tell with certainty where your message ends and the quote beg
 | `body` | string | optional | Revised message in plain text. Leave it out to only add files. |
 | `htmlBody` / `markdownBody` | string | optional | Formatted message body. Markdown takes precedence. |
 | `attachments` | array | optional | Additional files with `filename`, `mimeType`, and base64-encoded `content` (max 25 MB per file). Existing attachments are kept. |
-| `replyToEmailId` | string | optional | Only for a draft without a quote: the email whose complete text is added as the quote |
-| `excludeQuote` | boolean | `false` | Remove the quoted or forwarded message |
+| `replyToEmailId` | string | optional | Only for a draft that is not a reply and has no quote: the email whose complete text is added as the quote. If the draft has a quote from another email, nothing is changed. |
+| `excludeQuote` | boolean | `false` | Replace the complete old text, with any quoted or forwarded message in it |
 
 ### Forwarding Emails
 
@@ -281,7 +291,7 @@ The `forward_email` tool forwards a message the way a mail client does. Don't re
 **What it handles automatically:**
 - **Subject**: Adds "Fwd:" unless it already starts with Fwd:/Fw:
 - **Header**: A `---------- Forwarded message ----------` block with From, Date, Subject, To and Cc, one per line
-- **Body**: The original HTML and text parts, carried over unchanged
+- **Body**: All HTML and text parts of the original. If Fastmail does not give the complete text, the answer says so, and nothing is sent directly.
 - **Attachments**: Re-referenced by blob ID, no re-upload
 - **Editing**: `update_draft` on a forward draft keeps the forwarded block beneath your new note
 

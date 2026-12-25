@@ -25,7 +25,7 @@ description: Work with files in Fastmail email. Use to [[create_draft|send_email
 | `content` | The file as standard base64. No `data:` prefix, no base64url, no path, no URL, no blob ID. |
 
 - Attach only files that the user named. Never invent file content. If you cannot read the file and make base64 from it, the user attaches it in Fastmail.
-- **To add a file to a draft, leave out `body` in `update_draft`.** The message, the quote and the old files stay as they are. The draft gets a new ID. A `body` replaces the message.
+- **To add a file to a draft, leave out `body` in `update_draft`.** The message, the quote and the old files stay as they are, and the draft gets a new ID. If the message cannot be kept exactly, nothing is changed. A `body` replaces the message.
 <!-- if: reply_draft update_draft -->
 - `forward_email` has no `attachments`. To add a file, save the forward as a draft, and then use `update_draft` without `body`. The user then sends it in Fastmail.
 <!-- end -->

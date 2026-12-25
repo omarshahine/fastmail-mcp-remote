@@ -271,7 +271,7 @@ export function registerEmailTools(api: PluginApi, cli: string) {
   api.registerTool({
     name: "fastmail_update_draft",
     description:
-      "Edit an existing draft's body. JMAP bodies are immutable, so this creates a replacement draft and deletes the old one — the draft ID changes (use the returned new ID for further edits). Recipients, subject, sender, threading, and attachments are preserved. For a reply or forward draft, pass only your message text; the quoted or forwarded message that is in the draft now stays beneath it, unchanged. If it cannot be separated from the message with certainty, nothing is changed and the answer says so.",
+      "Edit an existing draft's body. JMAP bodies are immutable, so this creates a replacement draft and deletes the old one — the draft ID changes (use the returned new ID for further edits). Recipients, subject, sender, threading, and attachments are preserved. For a reply or forward draft, pass only your message text; the quoted or forwarded message that is in the draft now stays beneath it, unchanged. If it is not certain where the message ends and a quote begins, nothing is changed and the answer says so.",
     parameters: {
       type: "object",
       properties: {
@@ -279,8 +279,8 @@ export function registerEmailTools(api: PluginApi, cli: string) {
         body: { type: "string", description: "New message body (plain text). For reply and forward drafts, only your message, without the quote." },
         htmlBody: { type: "string", description: "New HTML body" },
         markdownBody: { type: "string", description: "New Markdown body" },
-        replyToEmailId: { type: "string", description: "Only for a draft without a quote: ID of the email whose complete text is added as the quote" },
-        excludeQuote: { type: "boolean", default: false, description: "Remove the quoted or forwarded message — body becomes the entire draft" },
+        replyToEmailId: { type: "string", description: "Only for a draft that is not a reply and has no quote: ID of the email whose complete text is added as the quote" },
+        excludeQuote: { type: "boolean", default: false, description: "Replace the complete old text, with any quoted or forwarded message in it" },
       },
       required: ["draftId", "body"],
     },

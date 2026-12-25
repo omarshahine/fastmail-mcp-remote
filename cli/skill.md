@@ -59,8 +59,8 @@ fastmail email reply <id> --body "Noted" --all       # Reply all (only when user
 fastmail email forward <id> --to a@example.com --body "FYI"   # Forward as a draft (original body + attachments included)
 fastmail email forward <id> --to a@example.com --send         # Send the forward (see Sending)
 fastmail email forward <id> --to a@example.com --no-attachments  # Without file attachments (pictures in the text stay)
-fastmail email update-draft <draftId> --body "Revised text"                 # Edit an existing draft's body
-fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Add the complete quote of <srcId> to a draft that has none
+fastmail email update-draft <draftId> --body "Revised text"                 # Edit the text of an existing draft
+fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Quote <srcId> in a draft that is not a reply and has no quote
 ```
 
 ### Forwards — Critical Rules
@@ -68,7 +68,7 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Ad
 <!-- shared:forward built from skills/shared/forward.md, do not edit here -->
 - **For forwards, ALWAYS use `fastmail email forward <id>`.** Never rebuild a forward as a new email with a pasted "Forwarded message" header. That retypes the original, breaks its layout and drops the attachments.
 - **A forward shares the complete original text and all its files.** Your text is only the note above it. If the user wants to share only one file or a part of the text, do not forward.
-- **`--no-attachments` leaves out only the file attachments.** Pictures inside the text, such as a logo, stay in the forward.
+- **`--no-attachments` leaves out only the file attachments.** Pictures inside the text, such as a logo, stay in the forward. If one cannot stay, the answer says so.
 - **A draft is the default.** Pass `--send` only when the user explicitly asked to send now, and confirm once more before you do.
 <!-- /shared -->
 
@@ -83,6 +83,7 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Ad
 <!-- /shared -->
 - **Draft only:** a connection without the Send level can draft, reply and forward, but has no way to send. When a send fails with "needs the send access level" or "Tool send_email not found", do not retry; offer a draft of the same kind.
 - **Quoting:** `--no-quote` leaves the quoted original out.
+- **Files:** the CLI cannot attach a file. The user attaches it in Fastmail.
 
 ### Sending
 
@@ -112,8 +113,8 @@ fastmail email update-draft <draftId> --body "Revised" --reply-to <srcId>   # Ad
 - **`fastmail email update-draft <draftId>` replaces the whole message, and the draft ID changes.** Use the new ID from the answer for each later step.
 - **Read the draft first,** and pass the complete new message with only your change in it.
 - **Leave out the quoted original and the forwarded message.** The one in the draft stays as it is, also when the user made it shorter. The answer says `Quoted original preserved` or `Forwarded message preserved`.
-- **If the answer says `was not changed`,** the message and the quote cannot be separated safely, for example after a change in Fastmail. The old draft is still there. The user makes the change in Fastmail.
-- **`--no-quote` removes the quoted or forwarded message.** Use it only when the user wants that.
+- **If the answer says `was not changed`,** the old draft is still there. It is not certain where the message ends and the quote begins, for example after a change in Fastmail, or in a reply without a quote. The user makes the change in Fastmail.
+- **`--no-quote` replaces the complete old text, with the quoted or forwarded message.** Use it only when the user wants that quote removed, or when you read the complete draft and it has no quote.
 - **Pass the text in `--markdown` too,** or the draft loses its formatting. If the answer has a `Warning`, tell the user.
 - **The user makes these changes in Fastmail:** recipients, subject, sender, removing a file, and a draft with colors, fonts or pictures in the text (`fastmail email <id> --raw` shows them). Do not make a new draft in its place.
 <!-- /shared -->
