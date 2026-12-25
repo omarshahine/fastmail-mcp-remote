@@ -21,6 +21,7 @@ import { verifyAction, nonceKey } from "./action-urls";
 import { FastmailAuth } from "./fastmail-auth";
 import { JmapClient } from "./jmap-client";
 import { registerAllTools, buildToolContext } from "./tools";
+import { guidanceFor, usesOf, type Guidance } from "./skills";
 import { clientSupportsApps, clientSupportsInlineApproval, createFastmailMcpServer, createMcpRequestStateCodec } from "./mcp-server";
 import {
   handleSendApprovalCallback,
@@ -258,6 +259,16 @@ app.post("/mcp/code", async (c) => {
 // server-to-client requests. Those clients advertise no URL elicitation, so
 // send approval falls back to the approval URL in the tool result text.
 
+/** Skills are advice, so a problem with them must never stop the tools. */
+async function guidanceOf(env: Env, grant: Grant, visibleTools: Set<string>): Promise<Guidance | undefined> {
+  try {
+    return await guidanceFor(await usesOf(env, grant, visibleTools));
+  } catch (error) {
+    console.error("Serving without skills:", error);
+    return undefined;
+  }
+}
+
 /**
  * Validate the Bearer token, compute the user's visible tools, and serve the
  * request from the stateless v2 server. Shared by POST/DELETE /mcp.
@@ -300,6 +311,7 @@ async function handleMcp(c: Context<{ Bindings: Env }>): Promise<Response> {
   const requestStateCodec = createMcpRequestStateCodec(c.env, grant);
   const apps = clientSupportsApps(parsedBody, isLegacy);
   const inlineApproval = inlineReplyApprovalEnabled(c.env) && clientSupportsInlineApproval(parsedBody, isLegacy);
+  const guidance = await guidanceOf(c.env, grant, visibleTools);
   const handler = createMcpHandler(() => createFastmailMcpServer({
     env: c.env,
     grant,
@@ -307,6 +319,7 @@ async function handleMcp(c: Context<{ Bindings: Env }>): Promise<Response> {
     requestStateCodec,
     apps,
     inlineApproval,
+    guidance,
   }), {
     route: "/mcp",
     legacy: "stateless",

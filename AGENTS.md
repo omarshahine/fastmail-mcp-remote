@@ -11,6 +11,10 @@ npm start                    # Run locally at http://localhost:8788
 # Deployment
 npm run deploy               # Deploy to Cloudflare Workers
 
+# Skills
+npm run build:skills         # After a change in skills/ (a test fails when the built files are old)
+npm run dev:fake             # The real Worker in workerd with a fake Fastmail; no account or secrets needed
+
 # Type checking
 npm run type-check           # Run TypeScript type checker
 npm run cf-typegen           # Regenerate Cloudflare types
@@ -26,6 +30,7 @@ src/
 ├── index.ts              # Main entry point, Hono routing, Code Mode endpoint
 ├── tools.ts              # All MCP tool registrations (registerAllTools), shared by /mcp and Code Mode
 ├── mcp-server.ts         # createFastmailMcpServer: the single stateless v2 server factory for /mcp
+├── skills/               # Skills and `instructions` of `/mcp`: index.ts (rights, catalog), render.ts (fits text to rights), generated.ts (built)
 ├── mcp-input.ts          # Shared 36 MiB streaming JSON budget and 10,000-element tool input budget
 ├── jmap-client.ts        # JMAP protocol client for Fastmail API (email, memos)
 ├── contacts-calendar.ts  # Contacts and calendar functionality
@@ -40,6 +45,11 @@ src/
 ├── oauth-utils.ts        # OAuth utilities (token generation, validation, PKCE)
 ├── fastmail-auth.ts      # Fastmail authentication helpers
 └── favicon.ts            # Favicon SVG for the worker
+
+skills/                  # Source of all skill text. Build with `npm run build:skills`
+├── instructions.md      # Short server `instructions`
+├── shared/              # Rules shared by the MCP, CLI and OpenClaw skills
+└── mcp/<skill>/         # One folder for each MCP skill: SKILL.md and references/
 
 cli/
 ├── main.ts              # CLI entry point, commander setup, LazyClient
@@ -164,9 +174,11 @@ npx @modelcontextprotocol/inspector@latest
 
 4. MCP Apps tools, `ui://` resources and tool `_meta.ui` links must be gated on `server.appsEnabled`. Code Mode and 2026-07-28 clients without the `io.modelcontextprotocol/ui` extension register without apps.
 
-5. If the tool needs JMAP functionality, add the method in `src/jmap-client.ts`.
+5. Describe the tool in a skill under `skills/mcp/`, with an example, and run `npm run build:skills`. `test/skills.test.ts` fails if no skill names the tool, and it runs each example against `test/helpers/fake-fastmail.ts`, so add new JMAP methods there. How the skill text is written: [docs/internals.md](docs/internals.md#skills).
 
-6. Update the `check_function_availability` function list in `src/tools.ts`, and README.md.
+6. If the tool needs JMAP functionality, add the method in `src/jmap-client.ts`.
+
+7. Update the `check_function_availability` function list in `src/tools.ts`, and README.md.
 
 ## Debugging
 
@@ -192,7 +204,7 @@ npx @modelcontextprotocol/inspector@latest
 
 ### MCP SDK Pin Must Match Agents SDK
 
-`agents`, `@modelcontextprotocol/sdk`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/server` are pinned to exact versions in `package.json`. Agents declares exact MCP peer versions, so update all four together. The compatible set is Agents 0.28.1, SDK 1.32.1, and client/server 2.3.1. Independent MCP updates can fail `npm ci` with ERESOLVE or install incompatible `McpServer` types (TS2416).
+`agents`, `@modelcontextprotocol/sdk`, `@modelcontextprotocol/client`, and `@modelcontextprotocol/server` are pinned to exact versions in `package.json`. Agents declares exact MCP peer versions, so update all four together. The compatible set is Agents 0.38.1, SDK 1.32.2, and client/server 2.6.0. The skills extension needs client/server 2.4.0 or later, and its wiring (`extensions` in the `McpServer` options) is still marked experimental, so read the release notes for it. Independent MCP updates can fail `npm ci` with ERESOLVE or install incompatible `McpServer` types (TS2416).
 
 **When upgrading:** Inspect `npm view agents@<version> peerDependencies --json`, match all three MCP pins, then run clean `npm ci`, `npm ls agents @modelcontextprotocol/sdk @modelcontextprotocol/client @modelcontextprotocol/server`, tests, typechecking, and the plugin pack smoke. Verify the stateless `/mcp` transport with both a 2025-era and a 2026-07-28 client in local workerd before landing (the session Durable Object transport is retired).
 
@@ -219,4 +231,4 @@ State lives in `.clawpatch/` (gitignored, never commit). Quick start from a fres
 - **MCP response format depends on the lane.** The native 2026-07-28 lane answers with `application/json` (including `tools/list`, asserted in `test/mcp-route.test.ts`); it opens an SSE stream only when a handler emits messages before its result. The 2025-era legacy lane (Cloudflare's `agents` SDK, stateless) can answer with `text/event-stream` (`event: message\ndata: {...}`). Anything that inspects responses must branch on `Content-Type` and parse `data:` lines only for SSE, as `readJsonRpc()` in `test/mcp-route.test.ts` does. Tools are filtered by role at registration time (`getVisibleTools`), not by rewriting responses.
 - **Memos are emails.** Fastmail stores a memo as an email in the mailbox with `role: "memos"`, linked to its target by an `In-Reply-To` header with the target's `messageId`, no recipients, `from` the user, and the target's subject. There is no memo API: use `Email/set` and `Email/query` (`filter: { inMailbox: memosMailboxId, header: ['In-Reply-To', targetMessageId] }`). Set keywords `{ $seen: true, $memo: true }`; without `$memo` it renders as a threaded reply instead of a yellow memo. Tools: `create_memo`, `get_memo`, `delete_memo` in `src/tools.ts`, JMAP calls in `src/jmap-client.ts`.
 - **JMAP bodies.** `getEmailById()` and `getThread()` fetch both text and HTML with `fetchTextBodyValues` and `fetchHTMLBodyValues`. Read `bodyValues[partId].value`, with `partId` from `textBody[0].partId` or `htmlBody[0].partId`.
-- **Replies go through `reply_to_email`, never `create_draft`.** Draft is its default (`sendImmediately: false`); pass `sendImmediately: true` only when the user explicitly asked to send now, and confirm first. Use `replyAll: true` only when the user chose reply all. `create_draft` is for net-new email only: a reply built with it (even with `inReplyTo`/`references`) reaches the recipient as an orphan email with no quoted source and poor threading. When editing tool descriptions (`src/tools.ts`) or skill files (`openclaw-plugin/skills/fastmail/SKILL.md`, `cli/skill.md`), keep the "never use create_draft for replies" warnings and the "Replies: Critical Rules" section, and keep `inReplyTo`/`references` on `create_draft` and `send_email` labelled advanced-only.
+- **Replies go through `reply_to_email`, never `create_draft`.** Draft is its default (`sendImmediately: false`); pass `sendImmediately: true` only when the user explicitly asked to send now, and confirm first. Use `replyAll: true` only when the user chose reply all. `create_draft` is for net-new email only: a reply built with it (even with `inReplyTo`/`references`) reaches the recipient as an orphan email with no quoted source and poor threading. The rules for replies, forwards, draft edits, approval and untrusted text live once in `skills/shared/` and are built into the MCP, CLI and OpenClaw skills; never edit them between the `<!-- shared:... -->` marks. When editing tool descriptions (`src/tools.ts`) or skill files, keep the "never use create_draft for replies" warnings and the "Replies: Critical Rules" section, and keep `inReplyTo`/`references` on `create_draft` and `send_email` labelled advanced-only.

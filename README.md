@@ -131,6 +131,26 @@ cli/
 - `ui_get_send_review` - App-only: data for the send review card (recipients, subject, sanitized preview, approval status). Hosts that honor MCP Apps visibility hide it from the model; other hosts may show it. Its results are datamarked either way. Never registered on Code Mode
 - `ui_get_email_view` - App-only: data for the email reader (headers, read and flag state, sanitized previews for one email or a whole thread, archive mailbox). Hosts that honor MCP Apps visibility hide it from the model; other hosts may show it. Its results are datamarked either way. Never registered on Code Mode
 
+### Skills
+
+`/mcp` also serves [Agent Skills](https://agentskills.io/) with the MCP skills extension (`io.modelcontextprotocol/skills`). They teach a model how to use the tools well: when to use which one, complete examples, limits, and what to do after an error.
+
+| Skill | What it covers |
+|---|---|
+| `fastmail-reply-forward` | Reply, reply all, forward and send a copy, as a draft first |
+| `fastmail-write-format` | New email, Markdown and HTML, sender, editing a draft |
+| `fastmail-attachments` | Add files to an email or an existing draft, list and download files |
+| `fastmail-search-read` | Find and read email and threads, and see what is new |
+| `fastmail-sort-cleanup` | Read marks, flags, moves, Trash and bulk changes |
+| `fastmail-calendar` | See and add events |
+| `fastmail-contacts` | Look up people |
+| `fastmail-memos` | Private notes on an email |
+| `fastmail-account-access` | What a connection may do, and what to do after "Permission denied" |
+
+- **The text fits the connection.** It names only tools that the connection can use, so a connection without Send is not told to send. The text is advice: each call is still checked, and a send still needs its approval.
+- **Clients without skills support** get a short `instructions` text with the most important rules and the addresses of the skills, which they can open as normal resources. Their tools do not change.
+- Code Mode (`/mcp/code`) serves no skills.
+
 ### MCP Request Limits
 
 Both `/mcp` protocol variants and `/mcp/code` accept at most **36 MiB of JSON per request**, counted from the incoming stream before parsing. This accommodates one supported 25 MiB attachment encoded as base64, with over 2 MiB left for the envelope and message. Multiple attachments share the aggregate request budget; split larger workloads across calls. Oversized requests return HTTP 413.

@@ -18,10 +18,16 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   them after a rollback.
 - Sign-in, the access screen and the send review page are bound to the browser
   that started them, and the Access sign-in uses a nonce.
+- Nine skills on `/mcp` with the MCP skills extension, and a short `instructions`
+  text for clients without it. Both name only tools that the connection can use.
+- `npm run dev:fake` runs the Worker with a fake Fastmail, without an account.
 - `check_function_availability`, `fastmail auth` and `fastmail permissions` show
   the levels of the connection.
 
 ### Changed
+- MCP packages: client and server 2.6.0, sdk 1.32.2, agents 0.38.1.
+- The CLI and OpenClaw skills take the shared rules for replies, forwards, draft
+  edits, approval and untrusted text from `skills/shared/`.
 - `INLINE_REPLY_APPROVAL` is now off by default, and `on` no longer turns it on.
   The server cannot tell a click in the review card from a call by the model, so
   every reply goes through the review page. `trust-client` turns it back on.

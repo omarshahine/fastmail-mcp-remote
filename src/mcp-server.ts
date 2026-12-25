@@ -19,6 +19,7 @@ import type { BulkConfirmRequestState } from "./bulk-confirm";
 import { UI_EXTENSION_ID } from "./apps/constants";
 import type { Grant } from "./access-levels";
 import { MAX_TOOL_INPUT_ELEMENTS } from "./mcp-input";
+import type { Guidance } from "./skills";
 
 /** Opaque state carried across input-required rounds. */
 export type ModernRequestState = SendApprovalRequestState | BulkConfirmRequestState;
@@ -79,8 +80,10 @@ export function createFastmailMcpServer(input: {
   apps: boolean;
   /** Register `ui_approve_send` and mark low-risk replies for inline approval. */
   inlineApproval?: boolean;
+  /** Skills and `instructions` that fit the rights of this connection. */
+  guidance?: Guidance;
 }): McpServer {
-  const { env, grant, visibleTools, requestStateCodec, apps, inlineApproval = false } = input;
+  const { env, grant, visibleTools, requestStateCodec, apps, inlineApproval = false, guidance } = input;
   const server = new McpServer(
     { name: "Fastmail MCP Remote", version: "1.0.0" },
     {
@@ -88,6 +91,7 @@ export function createFastmailMcpServer(input: {
       // MCP Apps: hosts that support the extension render `ui://` resources
       // linked from tool `_meta.ui.resourceUri`.
       capabilities: { extensions: { [UI_EXTENSION_ID]: {} } },
+      ...(guidance && { instructions: guidance.instructions, extensions: [guidance.skills] }),
       inputRequired: { legacyShim: false, maxRounds: 3 },
       requestState: { verify: requestStateCodec.verify },
       // Tool and resource lists differ per user (permissions), so they are

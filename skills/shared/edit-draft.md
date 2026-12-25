@@ -1,0 +1,5 @@
+- **{{update_draft}} replaces the body, and the draft ID changes.** Use the new ID from the answer for each later step. The old ID is gone.
+- **It keeps** the recipients, the subject, the sender, the threading and the attachments.
+- **Give the complete new message, but only your own text.** The quoted original of a reply draft and the forwarded message of a forward draft are added again automatically.
+- **Quote of a reply draft:** the original is found through the `In-Reply-To` header of the draft. {{quote_source}} names it directly.
+- **{{no_quote}} removes the quote.** Use it again on each edit of a reply that has no quote, or the quote comes back. On a forward draft it removes the forwarded message.

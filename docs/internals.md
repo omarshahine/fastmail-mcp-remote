@@ -93,6 +93,23 @@ claude mcp add --scope user --transport http fastmail-code "https://<your-worker
 
 Uses the same OAuth flow as `/mcp`.
 
+## Skills
+
+`/mcp` serves the skills in `skills/mcp/` with SEP-2640 (`skills/list`, `skills/get` and `skill://` resources with SHA-256 digests), through `@modelcontextprotocol/server/ext/skills`. `npm run build:skills` writes `src/skills/generated.ts` and the marked parts of `cli/skill.md` and the OpenClaw skill. `skills/shared/` holds the rules that all three share, with names such as `{{reply}}` that the build replaces with the tool or command of each surface.
+
+`src/skills/index.ts` asks the same checks as the tool calls what the connection may do, and `src/skills/render.ts` fits the text to it:
+
+- A line, a table row or a JSON example that names a tool which the connection does not have is left out, also `sendImmediately: true` without Send. Sections that become empty go too. This needs no marks.
+- `<!-- requires: a|b -->` on the first line of a SKILL.md says when the skill is served at all.
+- `<!-- if: a b|c !d -->`, `<!-- else -->` and `<!-- end -->`, each on its own line, choose between texts. A space means "and", `|` "or", `!` "not". The names are tool names and `reply_draft`, `reply_send`, `event_guests` and `approval`.
+- `<!-- include: reply -->` puts in a shared rule.
+
+Each example is a caption line that ends with a colon, then a `json` block with `tool` and `arguments`. The tests run it against the fake Fastmail, so use the IDs from `test/helpers/fake-fastmail.ts`.
+
+Connections with the same rights share one catalog in memory. If the skills cannot be built, the error is logged and the tools are served without them.
+
+To try skills with a real client, run `npm run dev:fake`. It prints an address and a token that open only a fake mailbox.
+
 ## No JMAP Sieve/Rules API (as of January 2026)
 
 Fastmail does **not** expose `urn:ietf:params:jmap:sieve` in their production JMAP API, despite authoring [RFC 9661 - JMAP for Sieve Scripts](https://datatracker.ietf.org/doc/rfc9661/). This means email rules/filters cannot be created or managed programmatically via this MCP server.
