@@ -1152,7 +1152,7 @@ export function registerAllTools(
           const displayed = displayedPictures(forwardHtml);
           const isPicture = (att: any) => /^image\//i.test(att.type ?? "");
           const existingAttachments = allFiles.filter(
-            (att: any) => includeAttachments || (isPicture(att) && att.cid && (att.disposition === "inline" || displayed.has(att.cid))),
+            (att: any) => includeAttachments || (isPicture(att) && (att.disposition === "inline" || (att.cid && displayed.has(att.cid)))),
           );
 
           const inBody = new Set([...(original.textBody ?? []), ...(original.htmlBody ?? [])].map((part: any) => part.blobId));

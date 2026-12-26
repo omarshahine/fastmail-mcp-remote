@@ -153,7 +153,8 @@ function cidNames(cid: string): string[] {
 
 /** All names after "cid:" in the HTML, also in links and text. */
 export function namedPictures(html: string): Set<string> {
-  return new Set([...decodeHtml(html).matchAll(/\bcid:([^"'\s>)]+)/gi)].flatMap(([, cid]) => cidNames(cid)));
+  // End names at markup boundaries while preserving encoded less-than signs in names.
+  return new Set([...decodeHtml(html.replaceAll("<", " ")).matchAll(/\bcid:([^"'\s>)]+)/gi)].flatMap(([, cid]) => cidNames(cid)));
 }
 
 /** The names of the pictures that an `<img src="cid:...">` in the shown HTML displays. */

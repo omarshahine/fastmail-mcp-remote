@@ -102,6 +102,20 @@ describe("forward_email", () => {
     expect(client.createDraft.mock.calls[0][0].existingAttachments.map((a: any) => a.blobId)).toEqual(["blob-logo"]);
   });
 
+  it("keeps an inline image without a Content-ID when includeAttachments is false", async () => {
+    const inlineImage = { blobId: "blob-inline", type: "image/png", name: "inline.png", size: 10, disposition: "inline", cid: null };
+    const client = {
+      getEmailById: vi.fn().mockResolvedValue(sourceEmail({ attachments: [inlineImage] })),
+      createDraft: vi.fn().mockResolvedValue("draft-fwd"),
+    };
+    const handler = registeredTools(client).get("forward_email")!;
+    await handler({ emailId: "source-1", to: ["recipient@example.com"], includeAttachments: false }, {});
+
+    expect(client.createDraft.mock.calls[0][0].existingAttachments).toEqual([
+      { blobId: "blob-inline", type: "image/png", name: "inline.png", size: 10, disposition: "inline" },
+    ]);
+  });
+
   it("does not double-prefix the subject and never leaks HTML-only markup into the text part", async () => {
     const client = {
       getEmailById: vi.fn().mockResolvedValue(sourceEmail({
