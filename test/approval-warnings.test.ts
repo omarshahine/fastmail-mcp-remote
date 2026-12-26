@@ -25,7 +25,7 @@ const CHARACTERS = "Fastmail could not read some characters of the original emai
 
 beforeEach(() => { _resetCache(); vi.spyOn(console, "log").mockImplementation(() => {}); });
 
-/** M105: a text, a picture and a second text. */
+/** M105: two text parts with a picture marked as an attachment between them. */
 function source(fastmail: FakeFastmail, tool: string, problem: Record<string, unknown> = {}) {
   const text = (partId: string) => ({ partId, blobId: `B-${partId}`, type: "text/plain" });
   // A copy takes the body parts as they are, so it needs one of each type.
@@ -34,7 +34,7 @@ function source(fastmail: FakeFastmail, tool: string, problem: Record<string, un
     fastmail.emails.get("M105")!.parts = { textBody: [text("a")], htmlBody: [{ ...text("b"), type: "text/html" }], bodyValues: { a: { value: "Text" }, b: html } };
     return;
   }
-  const list = [text("a"), { partId: "p", blobId: "B-logo", type: "image/png", name: "photo.png", size: 4, disposition: "inline", cid: null }, text("b")];
+  const list = [text("a"), { partId: "p", blobId: "B-logo", type: "image/png", name: "photo.png", size: 4, disposition: "attachment", cid: null }, text("b")];
   fastmail.emails.get("M105")!.parts = { textBody: list, htmlBody: list, attachments: [], bodyValues: { a: { value: "Before" }, b: { value: "After", ...problem } } };
 }
 
@@ -123,6 +123,29 @@ describe("warnings before a send is approved", () => {
         expect(await card(result)).toContain(warning);
       }
     }
+  });
+
+  it.each([
+    ["photo", "photo"],
+    ["photo&lt;detail", "photo<detail"],
+  ])("warns in the draft and approval when cid:%s is followed by a closing tag", async (reference, cid) => {
+    const { fastmail, env, client, call } = setup();
+    fastmail.emails.get("M105")!.parts = {
+      textBody: [{ partId: "t", type: "text/plain" }],
+      htmlBody: [{ partId: "h", type: "text/html" }],
+      bodyValues: { t: { value: `See cid:${cid}` }, h: { value: `<p>See cid:${reference}</p>` } },
+      attachments: [{ blobId: "B-photo", type: "image/png", name: "photo.png", size: 4, disposition: "attachment", cid }],
+    };
+    const args = { emailId: "M105", to: ["recipient@example.com"], includeAttachments: false };
+
+    const draft = await call("forward_email", args);
+    expect(draft.content[0].text).toContain(PICTURE);
+    const pending = await call("forward_email", { ...args, sendImmediately: true });
+    expect(pending.structuredContent.warnings).toEqual([expect.stringContaining(PICTURE)]);
+    const record = (await getSendApproval(env, pending.structuredContent.approvalId))!;
+    const snapshot = await client.getDraftApprovalSnapshot(record.draftId);
+    expect(await renderSendApprovalReview(record, "csrf", snapshot).text()).toContain(PICTURE);
+    expect(fastmail.submissions).toEqual([]);
   });
 
   it("no view has a warning when nothing is different", async () => {

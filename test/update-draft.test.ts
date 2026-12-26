@@ -840,12 +840,11 @@ describe("a source with several texts", () => {
     for (const body of [draft.text, draft.html]) expect(body).toContain("After the plan");
   });
 
-  it("a forward without files says that it left out a picture between the texts", async () => {
+  it("a forward without files keeps an inline picture between the texts", async () => {
     const { fastmail, call } = await start(several());
     const answer = await call("forward_email", { ...calls[2][1], includeAttachments: false });
-    expect(fastmail.emails.get(draftId(answer))!.attachments).toEqual([]);
-    expect(answer).toContain("Warning: 1 picture(s) or other file(s) that stand in the original message");
-    expect(await call("forward_email", calls[2][1])).not.toContain("Warning");
+    expect(fastmail.emails.get(draftId(answer))!.attachments).toEqual([expect.objectContaining({ blobId: LOGO.blobId })]);
+    expect(answer).not.toContain("Warning");
   });
 
   it.each(Object.entries({

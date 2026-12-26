@@ -60,7 +60,7 @@ describe("a picture that JMAP lists only in the body", () => {
     expect(created().attachments.map((a: any) => a.blobId)).toEqual(["b3", "b2"]);
   });
 
-  it.each([[true, ["b3", "b2"]], [false, []]])("follows includeAttachments=%s in a forward", async (includeAttachments, expected) => {
+  it.each([[true, ["b3", "b2"]], [false, ["b2"]]])("follows includeAttachments=%s in a forward", async (includeAttachments, expected) => {
     const { jmap } = client();
     const createDraft = vi.spyOn(jmap, "createDraft").mockResolvedValue("draft-1");
     let forward: any;
